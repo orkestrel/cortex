@@ -1,0 +1,112 @@
+{
+	"name": "@orkestrel/cortex",
+	"version": "0.0.1",
+	"description": "The @orkestrel/cortex package.",
+	"keywords": [],
+	"homepage": "https://github.com/orkestrel/cortex#readme",
+	"bugs": "https://github.com/orkestrel/cortex/issues",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/orkestrel/cortex.git"
+	},
+	"files": [
+		"dist/src",
+		"README.md"
+	],
+	"type": "module",
+	"sideEffects": false,
+	"main": "./dist/src/core/index.cjs",
+	"module": "./dist/src/core/index.js",
+	"exports": {
+		".": {
+			"import": {
+				"types": "./dist/src/core/index.d.ts",
+				"default": "./dist/src/core/index.js"
+			},
+			"require": {
+				"types": "./dist/src/core/index.d.cts",
+				"default": "./dist/src/core/index.cjs"
+			}
+		},
+		"./browser": {
+			"import": {
+				"types": "./dist/src/browser/index.d.ts",
+				"default": "./dist/src/browser/index.js"
+			}
+		},
+		"./package.json": "./package.json"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+		"copy": "node -e \"const fs=require('node:fs'),p=require('node:path'),a=process.argv[1],b=process.argv[2];fs.mkdirSync(p.dirname(b),{recursive:true});fs.cpSync(a,b,{force:true});console.log('Copied: '+a+' to '+b)\"",
+		"format": "oxfmt --config .oxfmtrc.json --write .",
+		"format:check": "oxfmt --config .oxfmtrc.json --check .",
+		"lint": "oxlint --config .oxlintrc.json --fix .",
+		"lint:check": "oxlint --config .oxlintrc.json --deny-warnings .",
+		"check": "tsc --noEmit --project tsconfig.json && npm run check:src",
+		"check:src": "npm run check:src:core && npm run check:src:browser",
+		"check:src:core": "tsc --noEmit -p configs/src/tsconfig.core.json",
+		"check:src:browser": "tsc --noEmit -p configs/src/tsconfig.browser.json",
+		"test": "vitest run --config vite.config.ts --no-cache --project src:core --project src:browser --project setup --project policy --project config",
+		"test:src": "vitest run --config vite.config.ts --no-cache --project src:core --project src:browser",
+		"test:src:core": "vitest run --config vite.config.ts --no-cache --project src:core",
+		"test:src:browser": "vitest run --config vite.config.ts --no-cache --project src:browser",
+		"test:setup": "vitest run --config vite.config.ts --no-cache --project setup",
+		"test:policy": "vitest run --config vite.config.ts --no-cache --project policy",
+		"test:config": "vitest run --config vite.config.ts --no-cache --project config",
+		"test:probe": "vitest run --config vite.config.ts --no-cache --reporter=verbose --project probe",
+		"test:bench": "vitest bench --config vite.config.ts --no-cache --project \"probe (bench)\" --project bench:browser --mode benchmark",
+		"test:distribution": "vitest run --config vite.config.ts --no-cache --project distribution",
+		"build": "npm run clean && npm run build:src",
+		"build:src": "npm run build:src:core && npm run build:src:browser",
+		"build:src:core": "vite build --config configs/src/vite.core.config.ts && npm run copy dist/src/core/index.d.ts dist/src/core/index.d.cts",
+		"build:src:browser": "vite build --config configs/src/vite.browser.config.ts",
+		"prepack": "npm run build",
+		"prepublishOnly": "npm run format:check && npm run lint:check && npm run check && npm run build && npm test && npm run test:distribution -- --mode release"
+	},
+	"dependencies": {
+		"@orkestrel/abort": "^0.0.26",
+		"@orkestrel/agent": "^0.0.68",
+		"@orkestrel/budget": "^0.0.27",
+		"@orkestrel/contract": "^0.0.33",
+		"@orkestrel/database": "^0.0.40",
+		"@orkestrel/emitter": "^0.0.25",
+		"@orkestrel/intake": "^0.0.5",
+		"@orkestrel/interpret": "^0.0.58",
+		"@orkestrel/memory": "^0.0.9",
+		"@orkestrel/probe": "^0.0.42",
+		"@orkestrel/program": "^0.0.35",
+		"@orkestrel/reason": "^0.0.33",
+		"@orkestrel/tool": "^0.0.33",
+		"@orkestrel/workflow": "^0.0.42"
+	},
+	"devDependencies": {
+		"@microsoft/api-extractor": "^7.61.2",
+		"@orkestrel/browser": "^0.0.51",
+		"@orkestrel/guide": "^0.0.46",
+		"@orkestrel/scaffold": "^0.0.179",
+		"@orkestrel/test": "^0.0.71",
+		"@types/node": "^24.19.5",
+		"@vitest/browser-playwright": "^5.1.2",
+		"oxfmt": "^0.84.0",
+		"oxlint": "1.96.0",
+		"playwright": "^1.65.1",
+		"typescript": "^7.1.2",
+		"vite": "^8.4.6",
+		"vitest": "^5.1.2"
+	},
+	"devEngines": {
+		"packageManager": {
+			"name": "npm",
+			"version": ">=11.6.0",
+			"onFail": "error"
+		}
+	},
+	"engines": {
+		"node": ">=22.18.0"
+	}
+}
