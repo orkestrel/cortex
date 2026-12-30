@@ -108,6 +108,7 @@ import type {
 	CortexProbePortInterface,
 	CortexProbeVerdict,
 	CortexReadbackReport,
+	CortexRecallBridgeOptions,
 	CortexRecallResult,
 	CortexResidencyInterface,
 	CortexRouteDecision,
@@ -183,6 +184,7 @@ export class Cortex implements CortexInterface {
 	readonly #fix: number
 	readonly #dispatcher: CortexDispatcher
 	readonly #bridge: CortexRecallBridge
+	readonly #hasVectorStore: boolean
 	readonly #evaluator = createEvaluator()
 	readonly #matcher = createPatternMatcher(CORTEX_INJECTION_PATTERNS, {
 		longest: true,
@@ -276,6 +278,9 @@ export class Cortex implements CortexInterface {
 						isRecord(value) && Reflect.get(value, 'form') === 'choice',
 				),
 				prefix: optionalOption((value: unknown): value is CortexPrefixOptions => isRecord(value)),
+				recall: optionalOption((value: unknown): value is CortexRecallBridgeOptions =>
+					isRecord(value),
+				),
 				signal: optionalOption(isAbortSignal),
 				strict: defaultOption(isBoolean, true),
 				fix: defaultOption(
@@ -347,7 +352,8 @@ export class Cortex implements CortexInterface {
 			memory: this.#memory,
 			...(this.#targets !== undefined ? { targets: this.#targets } : {}),
 		})
-		this.#bridge = new CortexRecallBridge(this.#memory)
+		this.#hasVectorStore = resolved.recall?.store !== undefined
+		this.#bridge = new CortexRecallBridge(this.#memory, resolved.recall)
 	}
 
 	get id(): string {
@@ -774,6 +780,7 @@ export class Cortex implements CortexInterface {
 				input,
 				episodeId,
 				turnSignal,
+				recall,
 			)
 			const proved =
 				initialProved.dispatch?.contract === 'reason' &&
@@ -790,6 +797,7 @@ export class Cortex implements CortexInterface {
 							input,
 							episodeId,
 							signal: turnSignal,
+							recall,
 							passes,
 							budget,
 							fallback: initialProved,
@@ -1336,11 +1344,18 @@ export class Cortex implements CortexInterface {
 	): Promise<CortexRecallResult | undefined> {
 		if (signal.aborted) return undefined
 		const subjects = await this.#resolveRecallSubjects(input, signal)
-		if (subjects.length === 0 || signal.aborted) return undefined
+		const text = input.request.content.trim()
+		const queryVector = this.#hasVectorStore && text.length > 0
+		if ((subjects.length === 0 && !queryVector) || signal.aborted) return undefined
 		const recall = await this.#bridge.collect(
 			{ subjects, signal },
-			{ tokens: this.#prefix.recall ?? CORTEX_RECALL_LIMIT, signal },
+			{
+				tokens: this.#prefix.recall ?? CORTEX_RECALL_LIMIT,
+				signal,
+				...(queryVector ? { text } : {}),
+			},
 		)
+		if (recall.recollection.entries.length === 0 && subjects.length === 0) return undefined
 		this.#emitter.emit('recall', recall)
 		return recall
 	}
@@ -1405,6 +1420,7 @@ export class Cortex implements CortexInterface {
 		input: CortexTurnInput,
 		episodeId: string,
 		signal: AbortSignal,
+		recall?: CortexRecallResult,
 	): Promise<{
 		readonly dispatch: CortexContractResult | undefined
 		readonly settled?: {
@@ -1429,10 +1445,12 @@ export class Cortex implements CortexInterface {
 		const fallbackSource =
 			conversationSources.length > 0 ? conversationSources : input.request.content
 		const targets = input.targets ?? this.#targets
+		const recollections = recall?.recollection.entries.map((entry) => entry.content)
 		const context = {
 			prompt: input.request.content,
 			...(input.sources !== undefined ? { sources: input.sources } : {}),
 			source: input.sources?.[0] ?? fallbackSource,
+			...(recollections !== undefined && recollections.length > 0 ? { recollections } : {}),
 			...(input.candidate !== undefined ? { candidate: input.candidate } : {}),
 			episode: episodeId,
 			...(input.limit !== undefined ? { limit: input.limit } : {}),
@@ -1443,6 +1461,7 @@ export class Cortex implements CortexInterface {
 		const extraSources = [
 			...(input.sources ?? []),
 			...(context.source !== undefined ? [context.source] : []),
+			...(recollections ?? []),
 		]
 		if (modelAdmitted.key === 'reason' && 'kind' in modelAdmitted.payload) {
 			const injection = inspectPayloadTaint(
@@ -1744,6 +1763,7 @@ export class Cortex implements CortexInterface {
 		readonly input: CortexTurnInput
 		readonly episodeId: string
 		readonly signal: AbortSignal
+		readonly recall: CortexRecallResult | undefined
 		readonly passes: CortexPassRecord[]
 		readonly budget: BudgetInterface<TokenUsage> | undefined
 		readonly fallback: {
@@ -1805,7 +1825,14 @@ export class Cortex implements CortexInterface {
 		})
 		const admitted = this.#admitFromOutput(repaired.content, 'reason')
 		if (admitted === undefined) return parts.fallback
-		return this.#dispatch(admitted, undefined, parts.input, parts.episodeId, parts.signal)
+		return this.#dispatch(
+			admitted,
+			undefined,
+			parts.input,
+			parts.episodeId,
+			parts.signal,
+			parts.recall,
+		)
 	}
 
 	async #narrate(parts: {

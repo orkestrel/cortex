@@ -31,6 +31,7 @@ import type {
 	CortexInterface,
 	CortexOptions,
 	CortexRecallBridgeInterface,
+	CortexRecallBridgeOptions,
 	CortexResidencyInterface,
 	CortexResidencyOptions,
 } from './types.js'
@@ -304,10 +305,14 @@ export function createCortexDispatcher(
  * Creates a prefix-stable `MemoryRecall` to `@orkestrel/agent` `Recollection` bridge.
  *
  * @param memory - Relational memory instance queried on each recall turn
+ * @param options - Optional caller-owned `VectorStoreInterface` and default search bounds
  * @returns Configured {@link CortexRecallBridgeInterface}
  */
-export function createCortexRecallBridge(memory: MemoryInterface): CortexRecallBridgeInterface {
-	return new CortexRecallBridge(memory)
+export function createCortexRecallBridge(
+	memory: MemoryInterface,
+	options?: CortexRecallBridgeOptions,
+): CortexRecallBridgeInterface {
+	return new CortexRecallBridge(memory, options)
 }
 
 /**

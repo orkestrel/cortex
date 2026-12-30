@@ -36,6 +36,7 @@ import type {
 	ReasonInterface,
 } from '@orkestrel/reason'
 import type { ToolCall, ToolManagerInterface, ToolResult } from '@orkestrel/tool'
+import type { VectorStoreInterface } from '@orkestrel/vector'
 import type {
 	LifecycleStatus,
 	WorkflowDefinition,
@@ -758,12 +759,24 @@ export interface CortexPrefixState {
 	readonly recollections: readonly string[]
 }
 
+/** Configures optional semantic vector retrieval wired into `CortexRecallBridge`. */
+export interface CortexRecallBridgeOptions {
+	/** Optional caller-owned, opened `VectorStoreInterface` queried alongside `memory.recall()`. */
+	readonly store?: VectorStoreInterface
+	/** Default result-count limit passed to `store.search()` (distinct from token budget `CORTEX_RECALL_LIMIT = 256`). */
+	readonly limit?: number
+	/** Default final score floor passed to `store.search()`. */
+	readonly floor?: number
+}
+
 /** Configures the `MemoryRecall` to `Recollection` bridge without coupling memory to agent. */
 export interface CortexRecallOptions {
 	readonly limit?: number
 	readonly tokens?: number
 	readonly signal?: AbortSignal
 	readonly provenance?: Readonly<Record<string, CortexProvenance>>
+	/** Optional semantic query text forwarded to `VectorStoreInterface.search()`. */
+	readonly text?: string
 }
 
 /** Bundles raw `@orkestrel/memory` recall data with its sorted `@orkestrel/agent` recollection. */
@@ -818,6 +831,8 @@ export interface CortexDispatchContext {
 	readonly prompt: string
 	readonly source?: string
 	readonly sources?: readonly string[]
+	/** Taint-only recollection contents scanned by `inspectPayloadTaint`; never fed to grounding sources. */
+	readonly recollections?: readonly string[]
 	readonly candidate?: Readonly<Record<string, unknown>>
 	readonly episode?: string
 	readonly limit?: CortexLimitSpec
@@ -965,6 +980,7 @@ export interface CortexOptions {
 	readonly turns?: number
 	readonly question?: ChoiceQuestion
 	readonly prefix?: CortexPrefixOptions
+	readonly recall?: CortexRecallBridgeOptions
 	readonly probe?: CortexProbePortInterface
 	readonly signal?: AbortSignal
 	readonly strict?: boolean

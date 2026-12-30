@@ -259,6 +259,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 		const extraSources = [
 			...(context.sources ?? []),
 			...(context.source !== undefined ? [context.source] : []),
+			...(context.recollections ?? []),
 		]
 		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		const injExtra = injection.flagged ? { injection } : {}
@@ -355,6 +356,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 		const extraSources = [
 			...(context.sources ?? []),
 			...(context.source !== undefined ? [context.source] : []),
+			...(context.recollections ?? []),
 		]
 		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		if (injection.tainted) {
@@ -402,6 +404,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 		const extraSources = [
 			...(context.sources ?? []),
 			...(context.source !== undefined ? [context.source] : []),
+			...(context.recollections ?? []),
 		]
 		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		const injExtra = injection.flagged ? { injection } : {}
@@ -526,6 +529,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 		const extraSources = [
 			...(context.sources ?? []),
 			...(context.source !== undefined ? [context.source] : []),
+			...(context.recollections ?? []),
 		]
 		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		const injExtra = injection.flagged ? { injection } : {}
@@ -659,6 +663,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 		const extraSources = [
 			...(context.sources ?? []),
 			...(context.source !== undefined ? [context.source] : []),
+			...(context.recollections ?? []),
 		]
 		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		const injExtra = injection.flagged ? { injection } : {}

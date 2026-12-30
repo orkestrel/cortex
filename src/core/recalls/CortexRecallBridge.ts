@@ -1,4 +1,13 @@
+import { estimateTokens } from '@orkestrel/agent'
 import type { Recollection, RecollectionEntry } from '@orkestrel/agent'
+import {
+	isFiniteNumber,
+	isFunction,
+	isNonNegativeInteger,
+	isObject,
+	optionalOption,
+	resolveOptionFields,
+} from '@orkestrel/contract'
 import type {
 	MemoryClaim,
 	MemoryEdge,
@@ -6,11 +15,19 @@ import type {
 	MemoryRecall,
 	MemoryRecallQuery,
 } from '@orkestrel/memory'
+import type { VectorStoreInterface } from '@orkestrel/vector'
 import { CORTEX_RECALL_LIMIT } from '../constants.js'
-import { filterRecollectionBudget, formatMemoryEntry, sortRecollectionEntries } from '../helpers.js'
+import { refuseCortexOption } from '../errors.js'
+import {
+	filterRecollectionBudget,
+	formatMemoryEntry,
+	formatVectorMatch,
+	sortRecollectionEntries,
+} from '../helpers.js'
 import type {
 	CortexProvenance,
 	CortexRecallBridgeInterface,
+	CortexRecallBridgeOptions,
 	CortexRecallOptions,
 	CortexRecallResult,
 } from '../types.js'
@@ -30,9 +47,38 @@ import type {
  */
 export class CortexRecallBridge implements CortexRecallBridgeInterface {
 	readonly #memory: MemoryInterface
+	readonly #store: VectorStoreInterface | undefined
+	readonly #limit: number | undefined
+	readonly #floor: number | undefined
 
-	constructor(memory: MemoryInterface) {
+	constructor(memory: MemoryInterface, options?: CortexRecallBridgeOptions) {
 		this.#memory = memory
+		if (options === undefined) {
+			this.#store = undefined
+			this.#limit = undefined
+			this.#floor = undefined
+			return
+		}
+		const resolved = resolveOptionFields(
+			options,
+			{
+				store: optionalOption(
+					(value: unknown): value is VectorStoreInterface =>
+						isObject(value) && isFunction(Reflect.get(value, 'search')),
+				),
+				limit: optionalOption(
+					(value: unknown): value is number => isNonNegativeInteger(value) && value >= 1,
+				),
+				floor: optionalOption((value: unknown): value is number => isFiniteNumber(value)),
+			},
+			{
+				door: 'CortexRecallBridge',
+				refuse: (fault) => refuseCortexOption(fault, 'CortexRecallBridge'),
+			},
+		)
+		this.#store = resolved.store
+		this.#limit = resolved.limit
+		this.#floor = resolved.floor
 	}
 
 	/** Recalls claims and edges from memory and projects them into a sorted recollection. */
@@ -40,19 +86,59 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 		query: MemoryRecallQuery,
 		options?: CortexRecallOptions,
 	): Promise<CortexRecallResult> {
-		const limit = options?.limit ?? query.limit
+		const memoryLimit = options?.limit ?? query.limit
+		const vectorLimit = options?.limit ?? query.limit ?? this.#limit
 		const signal = options?.signal ?? query.signal
 		const raw = await this.#memory.recall({
 			subjects: query.subjects,
-			...(limit !== undefined ? { limit } : {}),
+			...(memoryLimit !== undefined ? { limit: memoryLimit } : {}),
 			...(signal !== undefined ? { signal } : {}),
 		})
-		const provenance = this.#buildProvenance(raw, options?.provenance)
-		const recollection = this.project(raw, {
-			...(options?.tokens !== undefined ? { tokens: options.tokens } : {}),
-			provenance,
+		const memoryProvenance = this.#buildProvenance(raw, options?.provenance)
+		const tokenBudget = options?.tokens ?? CORTEX_RECALL_LIMIT
+		const memoryRecollection = this.project(raw, {
+			tokens: tokenBudget,
+			provenance: memoryProvenance,
 		})
-		return { raw, recollection, provenance }
+		const text = options?.text
+		if (this.#store === undefined || text === undefined || text.length === 0) {
+			return { raw, recollection: memoryRecollection, provenance: memoryProvenance }
+		}
+		const matches = await this.#store.search(
+			{ text },
+			{
+				...(vectorLimit !== undefined ? { limit: vectorLimit } : {}),
+				...(this.#floor !== undefined ? { floor: this.#floor } : {}),
+				...(signal !== undefined ? { signal } : {}),
+			},
+		)
+		const spent = memoryRecollection.entries.reduce(
+			(sum, entry) => sum + estimateTokens(`### ${entry.name}\n${entry.content}\n`),
+			0,
+		)
+		const budget = { remaining: Math.max(0, tokenBudget - spent) }
+		const admittedVectors: RecollectionEntry[] = []
+		const vectorProvenance: Array<readonly [string, CortexProvenance]> = []
+		const seenVectorKeys = new Set<string>()
+		for (const match of matches) {
+			const entry = formatVectorMatch(match)
+			if (entry === undefined) continue
+			const cost = estimateTokens(`### ${entry.name}\n${entry.content}\n`)
+			if (cost > budget.remaining) continue
+			budget.remaining -= cost
+			admittedVectors.push(entry)
+			const key = entry.name.slice('inferred:'.length)
+			if (!seenVectorKeys.has(key)) {
+				seenVectorKeys.add(key)
+				vectorProvenance.push([key, 'inferred'])
+			}
+		}
+		const lockedProvenance: Readonly<Record<string, CortexProvenance>> = {
+			...memoryProvenance,
+			...Object.fromEntries(vectorProvenance),
+		}
+		const merged = this.sort([...memoryRecollection.entries, ...admittedVectors])
+		return { raw, recollection: { entries: merged }, provenance: lockedProvenance }
 	}
 
 	/** Converts a raw memory recall into a provenance-sorted, budget-filtered recollection. */

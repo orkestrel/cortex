@@ -63,6 +63,7 @@ import type {
 	SymbolicExpression,
 } from '@orkestrel/reason'
 import type { ToolResult } from '@orkestrel/tool'
+import type { VectorMatch } from '@orkestrel/vector'
 import {
 	CORTEX_ANSWER_PATTERN,
 	CORTEX_BASE_CUE_PATTERN,
@@ -114,6 +115,8 @@ import {
 	CORTEX_THINK_TAG_PATTERN,
 	CORTEX_UNIT_ALIAS_PATTERNS,
 	CORTEX_UNIT_ALIASES,
+	CORTEX_VECTOR_BREAK_PATTERN,
+	CORTEX_VECTOR_HEADING_PATTERN,
 	CORTEX_WHITESPACE_PATTERN,
 	CORTEX_YEAR_TOKENS_PATTERN,
 } from './constants.js'
@@ -2350,6 +2353,31 @@ export function formatMemoryEntry(
 	return {
 		name: `${provenance}:${key}`,
 		content: `[${provenance}]${badge} ${text}`,
+	}
+}
+
+/**
+ * Formats a content-bearing `VectorMatch` with a locked `inferred:vector:` prefix
+ * and heading-safe single-line content.
+ */
+export function formatVectorMatch(match: VectorMatch): RecollectionEntry | undefined {
+	if (match.content === undefined) return undefined
+	const parts: string[] = []
+	for (let index = 0; index < match.id.length; index += 1) {
+		const code = match.id.charCodeAt(index)
+		if (code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029) continue
+		parts.push(match.id[index] ?? '')
+	}
+	const cleanId = parts.join('')
+	const folded = match.content
+		.replace(CORTEX_VECTOR_BREAK_PATTERN, ' ')
+		.trim()
+		.replace(CORTEX_VECTOR_HEADING_PATTERN, '')
+		.trim()
+	if (folded.length === 0) return undefined
+	return {
+		name: `inferred:vector:${cleanId}`,
+		content: `[inferred] ${folded}`,
 	}
 }
 

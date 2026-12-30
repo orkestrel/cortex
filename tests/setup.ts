@@ -7,6 +7,7 @@ import type {
 	ProviderResult,
 } from '@orkestrel/agent'
 import type { Draft, StageResult } from '@orkestrel/probe'
+import type { EmbedderInterface } from '@orkestrel/vector'
 import { CortexError } from '@src/core'
 import type { CortexProbePortInterface, CortexTurnEvent, CortexTurnResult } from '@src/core'
 
@@ -242,6 +243,42 @@ export function buildToolEchoProvider(state: { step: number }): ProviderInterfac
 			}
 			yield { channel: 'content', text: 'Tool said echo:hi' }
 			return { content: 'Tool said echo:hi' }
+		},
+	}
+}
+
+export function buildDeterministicEmbedder(
+	encoder: (text: string) => readonly number[],
+	options?: {
+		readonly dimension?: number
+		readonly revision?: string
+		readonly fail?: (inputs: readonly string[]) => Error | undefined
+	},
+): EmbedderInterface<string> {
+	const dimension = options?.dimension ?? 3
+	return {
+		model: Object.freeze({
+			provider: 'test',
+			id: 'det-embed',
+			revision: options?.revision ?? 'v1',
+			dimension,
+			precision: 'float32',
+		}),
+		async embed(inputs, embedOptions) {
+			if (embedOptions?.signal?.aborted === true) {
+				throw new Error('aborted')
+			}
+			const fault = options?.fail?.(inputs)
+			if (fault !== undefined) throw fault
+			return inputs.map((text) => {
+				const raw = encoder(text)
+				const out = new Float32Array(dimension)
+				for (let index = 0; index < dimension; index += 1) {
+					const val = raw[index] ?? 0
+					out[index] = val === 0 ? 0 : val
+				}
+				return out
+			})
 		},
 	}
 }

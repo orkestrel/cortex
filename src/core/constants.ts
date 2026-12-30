@@ -2140,6 +2140,12 @@ export const CORTEX_WHITESPACE_PATTERN: RegExp = /\s+/u
 /** Matches CRLF or LF line breaks. */
 export const CORTEX_LINE_BREAK_PATTERN: RegExp = /\r?\n/u
 
+/** Matches ASCII and Unicode line/paragraph breaks folded out of vector match content. */
+export const CORTEX_VECTOR_BREAK_PATTERN: RegExp = /[\r\n\u2028\u2029]+/gu
+
+/** Matches leading markdown heading hashes stripped from vector match content. */
+export const CORTEX_VECTOR_HEADING_PATTERN: RegExp = /^#+\s*/u
+
 /** Matches fenced code blocks optionally tagged with a language identifier. */
 export const CORTEX_CODE_FENCE_PATTERN: RegExp = /```(?:[A-Za-z0-9_+-]+)?\r?\n([\s\S]*?)```/gu
 
