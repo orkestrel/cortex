@@ -1,4 +1,5 @@
 import type { ChoiceQuestion } from '@orkestrel/agent'
+import { foldSecurityText } from '@orkestrel/intake'
 import type { DimensionVector, RationalUnit } from '@orkestrel/reason'
 import type {
 	CortexContractId,
@@ -2272,3 +2273,19 @@ export const CORTEX_ROLE_ECHO_PATTERNS: Readonly<
 		}),
 	),
 )
+
+/** Lists JavaScript prototype property names rejected across wire keys and identifiers. */
+export const CORTEX_PROTOTYPE_KEYS: ReadonlySet<string> = new Set([
+	'__proto__',
+	'constructor',
+	'prototype',
+])
+
+/** Holds pre-folded variants of {@link CORTEX_INJECTION_DIRECTIVE_TOKENS} for boundary taint checks. */
+export const CORTEX_FOLDED_DIRECTIVE_TOKENS: readonly string[] = Object.freeze(
+	CORTEX_INJECTION_DIRECTIVE_TOKENS.flatMap((token) => foldSecurityText(token)),
+)
+
+/** Matches prose instructions starting with a table-like verb rather than a single CSV row label. */
+export const CORTEX_CSV_PROSE_PREFIX_PATTERN =
+	/^(?:report|calculate|compute|sum|emit|determine|produce|add|note|comment|notice|memo|footnote|banner|margin|sidebar)(?:\s+[^,:]|:\s*)/iu

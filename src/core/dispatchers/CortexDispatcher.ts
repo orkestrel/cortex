@@ -256,13 +256,11 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 		context: CortexDispatchContext,
 	): CortexTabularResult {
 		const source = context.source ?? context.prompt
-		const injection = inspectPayloadTaint(
-			context.source !== undefined && context.source !== context.prompt
-				? `${context.source}\n${context.prompt}`
-				: source,
-			payload,
-			this.#matcher,
-		)
+		const extraSources = [
+			...(context.sources ?? []),
+			...(context.source !== undefined ? [context.source] : []),
+		]
+		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		const injExtra = injection.flagged ? { injection } : {}
 		if (injection.tainted) {
 			return {
@@ -354,11 +352,11 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 	}
 
 	#executeReason(payload: CortexReasonPayload, context: CortexDispatchContext): CortexReasonResult {
-		const taintSource =
-			context.source !== undefined && context.source !== context.prompt
-				? `${context.source}\n${context.prompt}`
-				: context.prompt
-		const injection = inspectPayloadTaint(taintSource, payload, this.#matcher)
+		const extraSources = [
+			...(context.sources ?? []),
+			...(context.source !== undefined ? [context.source] : []),
+		]
+		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		if (injection.tainted) {
 			const message = `prompt injection tainted field(s): ${injection.fields.join(', ')}`
 			return {
@@ -401,7 +399,11 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 			context.sources !== undefined && context.sources.length > 0
 				? context.sources.join('\n')
 				: (context.source ?? context.prompt)
-		const injection = inspectPayloadTaint(source, payload, this.#matcher)
+		const extraSources = [
+			...(context.sources ?? []),
+			...(context.source !== undefined ? [context.source] : []),
+		]
+		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		const injExtra = injection.flagged ? { injection } : {}
 		if (injection.tainted) {
 			return {
@@ -462,8 +464,10 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 			payload,
 			episode,
 			...(signal !== undefined ? { signal } : {}),
+			...(limit !== undefined ? { limit } : {}),
+			evaluator: this.#evaluator,
 		})
-		if (!plan.valid) return { status: 'ambiguous' }
+		if (!plan.valid) return plan.limitRefusal ?? { status: 'ambiguous' }
 		const opOptions = signal !== undefined ? { signal } : undefined
 		const committed =
 			plan.claims.length > 0 || plan.revisions.length > 0
@@ -519,7 +523,11 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 		payload: CortexTurnPayload,
 		context: CortexDispatchContext,
 	): CortexTurnDecisionResult {
-		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher)
+		const extraSources = [
+			...(context.sources ?? []),
+			...(context.source !== undefined ? [context.source] : []),
+		]
+		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		const injExtra = injection.flagged ? { injection } : {}
 		if (injection.tainted) {
 			const errors = [`prompt injection tainted field(s): ${injection.fields.join(', ')}`]
@@ -622,9 +630,13 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 			],
 			out: 'headroom',
 		}
-		const exec = this.#executeReason(plan, {
-			prompt: `${String(total)} ${String(used)} ${String(need)}`,
-		})
+		const exec = executeReasonPlan({
+			reason: this.#reason,
+			narrator: this.#narrator,
+			programs: this.#programs,
+			payload: plan,
+			context: { prompt: `${String(total)} ${String(used)} ${String(need)}` },
+		}).dispatch
 		const left = total - used
 		const headroom = typeof exec.value === 'number' ? exec.value : left - need
 		return {
@@ -644,11 +656,11 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 	}
 
 	#executeModule(payload: CortexModulePayload, context: CortexDispatchContext): CortexModuleResult {
-		const taintSource =
-			context.source !== undefined && context.source !== context.prompt
-				? `${context.source}\n${context.prompt}`
-				: (context.source ?? context.prompt)
-		const injection = inspectPayloadTaint(taintSource, payload, this.#matcher)
+		const extraSources = [
+			...(context.sources ?? []),
+			...(context.source !== undefined ? [context.source] : []),
+		]
+		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher, extraSources)
 		const injExtra = injection.flagged ? { injection } : {}
 		if (injection.tainted) {
 			return {

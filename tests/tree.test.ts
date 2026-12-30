@@ -31,6 +31,7 @@ import {
 	TLA_FIXTURES_DIRECTORY,
 	verifyStepFourDispatcherProofs,
 	verifyStepThreeDispatcherProofs,
+	verifyWave2cRuntimeProofs,
 	WORKSPACE_ROOT,
 } from './setupServer.js'
 
@@ -92,6 +93,36 @@ describe('Markdown decision matrices', () => {
 
 			const droppedRowMatrix = { ...matrix, rows: matrix.rows.slice(1) }
 			expect(scanMatrixCases(droppedRowMatrix, cases).length).toBeGreaterThan(0)
+		},
+	)
+
+	it.for(['cortexDispatch', 'cortexTabularAbstain', 'cortexClaimRevision'])(
+		'detects idle row and unlisted value controls on %s',
+		(name) => {
+			const matrix = readCortexMatrix(name)
+			const collector = MATRIX_CASE_COLLECTORS[name]
+			if (collector === undefined) throw new Error(`Missing matrix case collector for ${name}`)
+			const subjects = filterMatrixDistinct(collector()).map((entry) => entry.subject)
+			const firstRow = matrix.rows[0]
+			if (firstRow === undefined) throw new Error(`Matrix ${name} has no rows`)
+			const firstAxis = matrix.axes.find((entry) => entry.part === 'condition')
+			if (firstAxis === undefined) throw new Error(`Matrix ${name} has no condition axis`)
+			const firstCheck = firstRow.checks[0]
+			if (firstCheck === undefined)
+				throw new Error(`Matrix ${name} row ${firstRow.id} has no check`)
+			const idleMatrix = {
+				...matrix,
+				rows: [
+					...matrix.rows,
+					{
+						...firstRow,
+						id: `${name}-idle-control`,
+						checks: [{ ...firstCheck, value: '__idle__' }],
+					},
+				],
+			}
+			expect(scanMatrixIdle(idleMatrix, subjects).length).toBeGreaterThan(0)
+			expect(scanMatrixUnlisted(matrix, firstAxis.column, ['__only__']).length).toBeGreaterThan(0)
 		},
 	)
 
@@ -164,6 +195,29 @@ describe('Markdown decision matrices', () => {
 			claimsIgnoredPass: true,
 			claimsTaintedRejected: true,
 			turnTaintedDeferred: true,
+		})
+	})
+
+	it('proves Wave 2c live matrices, OF-1..OF-3, CTX-M1..M4, CTX-22, and Cortex race repairs', async () => {
+		const proof = await verifyWave2cRuntimeProofs()
+		expect(proof).toStrictEqual({
+			tabularMatrixLive: true,
+			of1MultiSentenceTainted: true,
+			of1SiblingClean: true,
+			of1ShortValuesTainted: true,
+			of1WholeTokenTainted: true,
+			of1NumericLeafTainted: true,
+			of1TurnBudgetTainted: true,
+			of1FoldedEvasionTainted: true,
+			dedupeSafe: true,
+			of2RefusedWithoutWrite: true,
+			ctxM4OverLimitUnmasked: true,
+			ctxM4UnitMismatchUnmasked: true,
+			of3StrictArity: true,
+			ctxM3ProtoAndRefRejected: true,
+			ctx22CsvAndMdEscaped: true,
+			residencyFifo: true,
+			cortexReviseTaintBlockedOnce: true,
 		})
 	})
 })

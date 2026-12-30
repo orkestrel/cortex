@@ -27,8 +27,10 @@ import {
 	CORTEX_MODULE_IDENT_PATTERN,
 	CORTEX_MODULE_NAME_PATTERN,
 	CORTEX_MODULE_OPS,
+	CORTEX_MODULE_RESERVED,
 	CORTEX_MODULE_STEP_IDS,
 	CORTEX_NARRATE_MODES,
+	CORTEX_PROTOTYPE_KEYS,
 	CORTEX_PROVENANCE_RANKS,
 	CORTEX_REASON_AGGREGATIONS,
 	CORTEX_REASON_BINARY_OPS,
@@ -77,6 +79,34 @@ import type {
 	CortexTurnPayload,
 	CortexTurnSpan,
 } from './types.js'
+
+/** Checks whether an unknown value is a non-empty string excluding prototype keys. */
+export function isSafeIdentifier(value: unknown): value is string {
+	return isNonEmptyString(value) && !CORTEX_PROTOTYPE_KEYS.has(value)
+}
+
+/** Checks whether an unknown value is a string (allowing empty) excluding prototype keys. */
+export function isSafeKeyOrEmpty(value: unknown): value is string {
+	return isString(value) && !CORTEX_PROTOTYPE_KEYS.has(value)
+}
+
+/** Checks whether an unknown value is a valid non-reserved module identifier. */
+export function isSafeModuleIdent(value: unknown): value is string {
+	return (
+		isNonEmptyString(value) &&
+		CORTEX_MODULE_IDENT_PATTERN.test(value) &&
+		!CORTEX_MODULE_RESERVED.has(value)
+	)
+}
+
+/** Checks whether an unknown value is a valid non-reserved module name. */
+export function isSafeModuleName(value: unknown): value is string {
+	return (
+		isNonEmptyString(value) &&
+		CORTEX_MODULE_NAME_PATTERN.test(value) &&
+		!CORTEX_MODULE_RESERVED.has(value)
+	)
+}
 
 /** Checks whether a record carries only keys from an explicit allowlist. */
 export function hasOnlyAllowedKeys(
@@ -271,17 +301,15 @@ export function isCortexTabularPayload(value: unknown): value is CortexTabularPa
 /** Checks whether an unknown value is a valid {@link CortexReasonStep}. */
 export function isCortexReasonStep(value: unknown): value is CortexReasonStep {
 	const result = attempt(() => {
-		if (!isArray(value) || (value.length !== 3 && value.length !== 4)) return false
-		if (!isNonEmptyString(value[0])) return false
-		if (
-			!isString(value[1]) ||
-			(!CORTEX_REASON_UNARY_OPS.has(value[1]) && !CORTEX_REASON_BINARY_OPS.has(value[1]))
-		) {
+		if (!isArray(value)) return false
+		if (!isSafeIdentifier(value[0]) || !isString(value[1]) || !isSafeIdentifier(value[2])) {
 			return false
 		}
-		if (!isNonEmptyString(value[2])) return false
-		if (value.length === 4 && !isNonEmptyString(value[3])) return false
-		return true
+		if (CORTEX_REASON_UNARY_OPS.has(value[1])) return value.length === 3
+		if (CORTEX_REASON_BINARY_OPS.has(value[1])) {
+			return value.length === 4 && isSafeIdentifier(value[3])
+		}
+		return false
 	})
 	return result.success && result.value
 }
@@ -290,7 +318,7 @@ export function isCortexReasonStep(value: unknown): value is CortexReasonStep {
 export function isCortexReasonCondition(value: unknown): value is CortexReasonCondition {
 	const result = attempt(() => {
 		if (!isRecord(value) || !hasOnlyAllowedKeys(value, ['field', 'op', 'value'])) return false
-		if (!isNonEmptyString(value['field'])) return false
+		if (!isSafeIdentifier(value['field'])) return false
 		if (!isString(value['op']) || !CORTEX_REASON_COMPARISONS.includes(value['op'])) return false
 		const target = value['value']
 		return target === null || isString(target) || isFiniteNumber(target) || isBoolean(target)
@@ -303,7 +331,7 @@ export function isCortexReasonFactor(value: unknown): value is CortexReasonFacto
 	const result = attempt(() => {
 		if (!isRecord(value) || !hasOnlyAllowedKeys(value, ['id', 'from', 'val', 'weight']))
 			return false
-		if (!isNonEmptyString(value['id']) || !isNonEmptyString(value['from'])) return false
+		if (!isSafeIdentifier(value['id']) || !isSafeIdentifier(value['from'])) return false
 		if (value['val'] !== undefined && !isFiniteNumber(value['val'])) return false
 		if (value['weight'] !== undefined && !isFiniteNumber(value['weight'])) return false
 		return true
@@ -315,7 +343,7 @@ export function isCortexReasonFactor(value: unknown): value is CortexReasonFacto
 export function isCortexReasonRule(value: unknown): value is CortexReasonRule {
 	const result = attempt(() => {
 		if (!isRecord(value) || !hasOnlyAllowedKeys(value, ['id', 'when', 'then'])) return false
-		if (!isNonEmptyString(value['id'])) return false
+		if (!isSafeIdentifier(value['id'])) return false
 		if (!isArray(value['when']) || !value['when'].every(isCortexReasonCondition)) return false
 		return isCortexReasonCondition(value['then'])
 	})
@@ -326,7 +354,7 @@ export function isCortexReasonRule(value: unknown): value is CortexReasonRule {
 export function isCortexReasonFact(value: unknown): value is CortexReasonFact {
 	const result = attempt(() => {
 		if (!isRecord(value) || !hasOnlyAllowedKeys(value, ['pred', 'terms'])) return false
-		if (!isNonEmptyString(value['pred'])) return false
+		if (!isSafeIdentifier(value['pred'])) return false
 		if (!isArray(value['terms'])) return false
 		return value['terms'].every((term) => isString(term) || isFiniteNumber(term) || isBoolean(term))
 	})
@@ -339,7 +367,7 @@ export function isCortexReasonDeduction(value: unknown): value is CortexReasonDe
 		if (!isRecord(value) || !hasOnlyAllowedKeys(value, ['id', 'premises', 'conclusion'])) {
 			return false
 		}
-		if (!isNonEmptyString(value['id'])) return false
+		if (!isSafeIdentifier(value['id'])) return false
 		if (!isArray(value['premises']) || !value['premises'].every(isCortexReasonFact)) return false
 		return isCortexReasonFact(value['conclusion'])
 	})
@@ -373,7 +401,13 @@ export function isCortexReasonPayload(value: unknown): value is CortexReasonPayl
 		if (!isString(value['kind']) || !CORTEX_REASON_CATEGORIES.includes(value['kind'])) {
 			return false
 		}
-		if (!isRecord(value['in']) || !Object.values(value['in']).every(isString)) return false
+		if (
+			!isRecord(value['in']) ||
+			!Object.keys(value['in']).every(isSafeIdentifier) ||
+			!Object.values(value['in']).every(isString)
+		) {
+			return false
+		}
 		if (!isArray(value['skip']) || !value['skip'].every(isString)) return false
 		if (!isArray(value['miss']) || !value['miss'].every(isString)) return false
 		if (
@@ -413,8 +447,8 @@ export function isCortexReasonPayload(value: unknown): value is CortexReasonPayl
 		) {
 			return false
 		}
-		if (value['defId'] !== undefined && !isString(value['defId'])) return false
-		if (value['out'] !== undefined && !isString(value['out'])) return false
+		if (value['defId'] !== undefined && !isSafeKeyOrEmpty(value['defId'])) return false
+		if (value['out'] !== undefined && !isSafeKeyOrEmpty(value['out'])) return false
 		if (value['question'] !== undefined && !isString(value['question'])) return false
 		return true
 	})
@@ -440,7 +474,11 @@ export function isCortexClaimEntry(value: unknown): value is CortexClaimEntry {
 		) {
 			return false
 		}
-		if (!isString(value['id']) || !isString(value['entity']) || !isString(value['attr'])) {
+		if (
+			!isSafeKeyOrEmpty(value['id']) ||
+			!isSafeKeyOrEmpty(value['entity']) ||
+			!isSafeKeyOrEmpty(value['attr'])
+		) {
 			return false
 		}
 		if (!isString(value['value']) || !isString(value['unit']) || !isString(value['quote'])) {
@@ -449,7 +487,7 @@ export function isCortexClaimEntry(value: unknown): value is CortexClaimEntry {
 		if (!isString(value['role']) || !CORTEX_CLAIM_ROLES.includes(value['role'])) return false
 		const op = value['op']
 		if (op !== null && (!isString(op) || !CORTEX_CLAIM_OPERATIONS.includes(op))) return false
-		return value['ref'] === null || isString(value['ref'])
+		return value['ref'] === null || isSafeKeyOrEmpty(value['ref'])
 	})
 	return result.success && result.value
 }
@@ -504,7 +542,7 @@ export function isCortexTurnPayload(value: unknown): value is CortexTurnPayload 
 		if (!hasOnlyAllowedKeys(value, ['budget', 'route', 'target', 'why'])) return false
 		if (value['budget'] !== null && !isCortexTurnSpan(value['budget'])) return false
 		if (!isString(value['route']) || !CORTEX_TURN_ROUTES.includes(value['route'])) return false
-		if (value['target'] !== null && !isString(value['target'])) return false
+		if (value['target'] !== null && !isSafeKeyOrEmpty(value['target'])) return false
 		if (!isString(value['why']) || !CORTEX_TURN_WHYS.includes(value['why'])) return false
 		if ((value['route'] === 'direct' || value['route'] === 'clarify') && value['target'] !== null) {
 			return false
@@ -595,8 +633,7 @@ export function isCortexModuleParam(value: unknown): value is CortexModuleParam 
 			isRecord(value) &&
 			hasOnlyAllowedKeys(value, ['name', 'form']) &&
 			!hasForbiddenKey(value) &&
-			isNonEmptyString(value['name']) &&
-			CORTEX_MODULE_IDENT_PATTERN.test(value['name']) &&
+			isSafeModuleIdent(value['name']) &&
 			isCortexModuleForm(value['form']),
 	)
 	return result.success && result.value
@@ -624,9 +661,10 @@ export function isCortexModuleStep(value: unknown): value is CortexModuleStep {
 		) {
 			return false
 		}
-		if (value['left'] !== undefined && !isNonEmptyString(value['left'])) return false
-		if (value['right'] !== undefined && !isNonEmptyString(value['right'])) return false
-		if (value['cond'] !== undefined && !isNonEmptyString(value['cond'])) return false
+		if (value['op'] === 'param' && !isSafeModuleIdent(value['value'])) return false
+		if (value['left'] !== undefined && !isSafeModuleIdent(value['left'])) return false
+		if (value['right'] !== undefined && !isSafeModuleIdent(value['right'])) return false
+		if (value['cond'] !== undefined && !isSafeModuleIdent(value['cond'])) return false
 		return true
 	})
 	return result.success && result.value
@@ -638,14 +676,10 @@ export function isCortexModuleExport(value: unknown): value is CortexModuleExpor
 		if (!isRecord(value)) return false
 		if (!hasOnlyAllowedKeys(value, ['name', 'params', 'result', 'steps', 'out'])) return false
 		if (hasForbiddenKey(value)) return false
-		if (
-			!isNonEmptyString(value['name']) ||
-			!CORTEX_MODULE_IDENT_PATTERN.test(value['name']) ||
-			!isCortexModuleForm(value['result'])
-		) {
+		if (!isSafeModuleIdent(value['name']) || !isCortexModuleForm(value['result'])) {
 			return false
 		}
-		if (!isNonEmptyString(value['out'])) return false
+		if (!isSafeModuleIdent(value['out'])) return false
 		if (!isArray(value['params']) || !value['params'].every(isCortexModuleParam)) return false
 		if (
 			!isArray(value['steps']) ||
@@ -654,13 +688,22 @@ export function isCortexModuleExport(value: unknown): value is CortexModuleExpor
 		) {
 			return false
 		}
+		const paramNames = new Set(value['params'].map((param) => param.name))
+		const defined = new Set<string>(paramNames)
 		for (let index = 0; index < value['steps'].length; index += 1) {
 			const step: unknown = value['steps'][index]
 			if (!isCortexModuleStep(step) || step.id !== CORTEX_MODULE_STEP_IDS[index]) {
 				return false
 			}
+			if (step.op === 'param' && (typeof step.value !== 'string' || !paramNames.has(step.value))) {
+				return false
+			}
+			if (step.left !== undefined && !defined.has(step.left)) return false
+			if (step.right !== undefined && !defined.has(step.right)) return false
+			if (step.cond !== undefined && !defined.has(step.cond)) return false
+			defined.add(step.id)
 		}
-		return true
+		return defined.has(value['out'])
 	})
 	return result.success && result.value
 }
@@ -671,7 +714,7 @@ export function isCortexModulePayload(value: unknown): value is CortexModulePayl
 		if (!isRecord(value)) return false
 		if (!hasOnlyAllowedKeys(value, ['module', 'exports'])) return false
 		if (hasForbiddenKey(value)) return false
-		if (!isNonEmptyString(value['module']) || !CORTEX_MODULE_NAME_PATTERN.test(value['module'])) {
+		if (!isSafeModuleName(value['module'])) {
 			return false
 		}
 		if (

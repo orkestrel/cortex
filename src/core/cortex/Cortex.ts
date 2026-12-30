@@ -28,6 +28,7 @@ import {
 } from '@orkestrel/contract'
 import { Emitter } from '@orkestrel/emitter'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
+import { createPatternMatcher } from '@orkestrel/intake'
 import type { IntakeInterface } from '@orkestrel/intake'
 import { createNarrator } from '@orkestrel/interpret'
 import type { InterpretInterface, Interpretation, NarratorInterface } from '@orkestrel/interpret'
@@ -37,6 +38,7 @@ import { createProgramManager } from '@orkestrel/program'
 import type { ProgramManagerInterface } from '@orkestrel/program'
 import {
 	createDeductiveReasoner,
+	createEvaluator,
 	createLogicalReasoner,
 	createQuantitativeReasoner,
 	createReason,
@@ -60,6 +62,7 @@ import {
 	CORTEX_FIX_LIMIT,
 	CORTEX_HISTORY_BLOCK,
 	CORTEX_HOLD_CUE_PATTERN,
+	CORTEX_INJECTION_PATTERNS,
 	CORTEX_NUMERIC_POLICY_PATTERN,
 	CORTEX_PREFIX_LIMIT,
 	CORTEX_REASON_BRANCH_SCHEMAS,
@@ -77,6 +80,7 @@ import {
 	executeReasonPlan,
 	extractCodeDrafts,
 	formatToolContent,
+	inspectPayloadTaint,
 	mergeCodeDrafts,
 	mergeUsage,
 	prepareClaimCommit,
@@ -179,7 +183,15 @@ export class Cortex implements CortexInterface {
 	readonly #fix: number
 	readonly #dispatcher: CortexDispatcher
 	readonly #bridge: CortexRecallBridge
+	readonly #evaluator = createEvaluator()
+	readonly #matcher = createPatternMatcher(CORTEX_INJECTION_PATTERNS, {
+		longest: true,
+		boundary: true,
+	})
 	readonly #active = new Set<AbortController>()
+	readonly #inflight = new Set<Promise<void>>()
+	#residencyQueue: Promise<void> = Promise.resolve()
+	#destroyPromise: Promise<void> | undefined
 	#lastInterpret: Interpretation | undefined
 	#mode: CortexMode
 	#state: CortexState = 'idle'
@@ -453,6 +465,11 @@ export class Cortex implements CortexInterface {
 		const controller = new AbortController()
 		this.#active.add(controller)
 		this.#state = 'active'
+		const inflightGate: { resolve: (() => void) | undefined } = { resolve: undefined }
+		const inflightPromise = new Promise<void>((resolve) => {
+			inflightGate.resolve = resolve
+		})
+		this.#inflight.add(inflightPromise)
 		const baseSignal = linkSignal(this.#abort.signal, options?.signal)
 		const turnSignal = linkSignal(baseSignal, controller.signal)
 		const stages: CortexStageRecord[] = []
@@ -630,10 +647,12 @@ export class Cortex implements CortexInterface {
 						this.#tools.definitions(),
 						Object.keys(genOptions).length > 0 ? genOptions : undefined,
 					)
+					const genLoop = { done: false }
 					try {
 						for (;;) {
 							const next = await generator.next()
 							if (next.done) {
+								genLoop.done = true
 								passState.result = next.value
 								break
 							}
@@ -645,6 +664,7 @@ export class Cortex implements CortexInterface {
 								meter.charge(next.value.text)
 								if (allowance?.exhausted === true) {
 									controller.abort('budget')
+									genLoop.done = true
 									await generator.return({ content: '' }).catch(() => undefined)
 									throw new CortexError('Token allowance exhausted during generation.', {
 										code: 'BUDGET',
@@ -659,6 +679,11 @@ export class Cortex implements CortexInterface {
 							tracker.partial = true
 						} else {
 							throw error
+						}
+					} finally {
+						if (!genLoop.done) {
+							genLoop.done = true
+							await generator.return({ content: '' }).catch(() => undefined)
 						}
 					}
 					const passElapsed = Math.max(0, performance.now() - passStart)
@@ -921,10 +946,12 @@ export class Cortex implements CortexInterface {
 				tracker.partial,
 			)
 			const filed = fileOutcome.filed
-			if (fileOutcome.dispatch !== undefined) {
-				tracker.dispatch = fileOutcome.dispatch
-				this.#emitter.emit('dispatch', fileOutcome.dispatch)
-				yield { phase: 'dispatch', result: fileOutcome.dispatch }
+			const settledDispatch =
+				fileOutcome.dispatch ?? (proved.claimPlan !== undefined ? proved.dispatch : undefined)
+			if (settledDispatch !== undefined) {
+				tracker.dispatch = settledDispatch
+				this.#emitter.emit('dispatch', settledDispatch)
+				yield { phase: 'dispatch', result: settledDispatch }
 			}
 			const fileRecord = this.#recordStage(
 				'file',
@@ -997,6 +1024,8 @@ export class Cortex implements CortexInterface {
 		} finally {
 			this.#active.delete(controller)
 			this.#restoreIdle()
+			this.#inflight.delete(inflightPromise)
+			inflightGate.resolve?.()
 		}
 	}
 
@@ -1030,12 +1059,21 @@ export class Cortex implements CortexInterface {
 		this.#emitter.emit('clear')
 	}
 
-	/** Closes the orchestrator, aborts active turns, and disposes owned dependencies once. */
-	async destroy(): Promise<void> {
-		if (this.#state === 'closed') return
+	/** Closes the orchestrator, aborts and drains active turns, and disposes owned dependencies once. */
+	destroy(): Promise<void> {
+		if (this.#destroyPromise !== undefined) return this.#destroyPromise
 		this.#state = 'closed'
 		this.abort('destroy')
 		this.#abort.abort('destroy')
+		this.#destroyPromise = this.#finishDestroy()
+		return this.#destroyPromise
+	}
+
+	async #finishDestroy(): Promise<void> {
+		if (this.#inflight.size > 0) {
+			await Promise.allSettled([...this.#inflight])
+		}
+		await this.#residencyQueue
 		this.#active.clear()
 		this.#lastInterpret = undefined
 		if (this.#ownsIntake) this.#dispatcher.destroy()
@@ -1060,9 +1098,40 @@ export class Cortex implements CortexInterface {
 		}
 	}
 
-	async #enterResidency(mode: CortexMode, signal?: AbortSignal): Promise<void> {
+	#enterResidency(mode: CortexMode, signal?: AbortSignal): Promise<void> {
+		if (this.#state === 'closed') {
+			return Promise.reject(new CortexError('Cortex instance is closed.', { code: 'DESTROYED' }))
+		}
+		if (signal?.aborted === true) {
+			return Promise.reject(
+				new CortexError('Residency transition aborted before start.', {
+					code: 'ABORT',
+					cause: signal.reason,
+				}),
+			)
+		}
+		const run = this.#residencyQueue.then(() => this.#applyResidency(mode, signal))
+		this.#residencyQueue = run.catch(() => undefined)
+		return run
+	}
+
+	async #applyResidency(mode: CortexMode, signal?: AbortSignal): Promise<void> {
+		this.#assertOpen()
+		if (signal !== undefined && Reflect.get(signal, 'aborted') === true) {
+			throw new CortexError('Residency transition aborted.', {
+				code: 'ABORT',
+				cause: signal.reason,
+			})
+		}
 		if (this.#residency !== undefined) {
 			await this.#residency.enter(mode, signal)
+		}
+		this.#assertOpen()
+		if (signal !== undefined && Reflect.get(signal, 'aborted') === true) {
+			throw new CortexError('Residency transition aborted.', {
+				code: 'ABORT',
+				cause: signal.reason,
+			})
 		}
 		this.#mode = mode
 		this.#emitter.emit('mode', mode)
@@ -1371,7 +1440,42 @@ export class Cortex implements CortexInterface {
 			...(targets !== undefined ? { targets } : {}),
 			signal,
 		}
+		const extraSources = [
+			...(input.sources ?? []),
+			...(context.source !== undefined ? [context.source] : []),
+		]
 		if (modelAdmitted.key === 'reason' && 'kind' in modelAdmitted.payload) {
+			const injection = inspectPayloadTaint(
+				input.request.content,
+				modelAdmitted.payload,
+				this.#matcher,
+				extraSources,
+			)
+			if (injection.tainted) {
+				const message = `prompt injection tainted field(s): ${injection.fields.join(', ')}`
+				const refusal: CortexContractResult = {
+					contract: 'reason',
+					passed: false,
+					refused: true,
+					category: modelAdmitted.payload.kind,
+					census: {
+						passed: false,
+						prompt: [],
+						covered: [],
+						absent: [],
+						ungrounded: [],
+						unresolved: [],
+						unused: [],
+						errors: [message],
+					},
+					account: '',
+					prose: '',
+					injection,
+					errors: [message],
+				}
+				this.#emitter.emit('dispatch', refusal)
+				return { dispatch: refusal }
+			}
 			const outcome = executeReasonPlan({
 				reason: this.#reason,
 				narrator: this.#narrator,
@@ -1379,28 +1483,59 @@ export class Cortex implements CortexInterface {
 				payload: modelAdmitted.payload,
 				context,
 			})
-			this.#emitter.emit('dispatch', outcome.dispatch)
-			return outcome
+			const dispatch = injection.flagged ? { ...outcome.dispatch, injection } : outcome.dispatch
+			this.#emitter.emit('dispatch', dispatch)
+			return { ...outcome, dispatch }
 		}
 		if (
 			modelAdmitted.key === 'claims' &&
 			'task' in modelAdmitted.payload &&
 			modelAdmitted.payload.task === 'revise'
 		) {
+			const injection = inspectPayloadTaint(
+				input.request.content,
+				modelAdmitted.payload,
+				this.#matcher,
+				extraSources,
+			)
+			if (injection.tainted) {
+				const refusal: CortexContractResult = {
+					contract: 'claims',
+					verdict: { decision: 'reject', reason: 'prompt_injection_taint' },
+					injection,
+					errors: [`prompt injection tainted field(s): ${injection.fields.join(', ')}`],
+				}
+				this.#emitter.emit('dispatch', refusal)
+				return { dispatch: refusal }
+			}
 			const source =
 				input.sources !== undefined && input.sources.length > 0
 					? input.sources.join('\n')
 					: fallbackSource
 			const verdict = evaluateClaimGround(source, input.candidate ?? {}, modelAdmitted.payload)
+			const injExtra = injection.flagged ? { injection } : {}
+			if (verdict.decision !== 'accept') {
+				const deferred: CortexContractResult = {
+					contract: 'claims',
+					verdict,
+					revision: { status: 'ambiguous' },
+					...injExtra,
+					errors: [],
+				}
+				this.#emitter.emit('dispatch', deferred)
+				return { dispatch: deferred }
+			}
 			const claimPlan = await prepareClaimCommit({
 				memory: this.#memory,
 				source,
 				payload: modelAdmitted.payload,
 				episode: episodeId,
 				signal,
+				...(input.limit !== undefined ? { limit: input.limit } : {}),
+				evaluator: this.#evaluator,
 			})
 			return {
-				dispatch: { contract: 'claims', verdict, errors: [] },
+				dispatch: { contract: 'claims', verdict, ...injExtra, errors: [] },
 				claimPlan,
 			}
 		}
@@ -1595,11 +1730,7 @@ export class Cortex implements CortexInterface {
 			}
 		} finally {
 			if (parts.attempt === 0 && this.#residency !== undefined && this.mode !== previous) {
-				try {
-					await this.#enterResidency(previous)
-				} catch {
-					// Preserve turn outcome/abort error while ensuring residency restore was attempted.
-				}
+				await this.#enterResidency(previous)
 			}
 		}
 	}
@@ -1866,8 +1997,11 @@ export class Cortex implements CortexInterface {
 		readonly dispatch: CortexContractResult | undefined
 	}> {
 		if (signal.aborted || partial) return { filed: undefined, dispatch: undefined }
-		const claims = claimPlan !== undefined && claimPlan.valid ? claimPlan.claims : []
-		const revisions = claimPlan !== undefined && claimPlan.valid ? claimPlan.revisions : []
+		const canCommitClaims =
+			claimPlan !== undefined && claimPlan.valid && claimDispatch?.verdict.decision === 'accept'
+		const claims = canCommitClaims ? claimPlan.claims : []
+		const revisions = canCommitClaims ? claimPlan.revisions : []
+		signal.throwIfAborted()
 		const filed = await this.#memory.commit(
 			{
 				episodes: [
@@ -1892,10 +2026,19 @@ export class Cortex implements CortexInterface {
 		if (claimPlan === undefined || claimDispatch === undefined) {
 			return { filed, dispatch: undefined }
 		}
-		if (!claimPlan.valid) {
+		if (claimDispatch.verdict.decision !== 'accept') {
 			return {
 				filed,
 				dispatch: { ...claimDispatch, revision: { status: 'ambiguous' } },
+			}
+		}
+		if (!claimPlan.valid) {
+			return {
+				filed,
+				dispatch: {
+					...claimDispatch,
+					revision: claimPlan.limitRefusal ?? { status: 'ambiguous' },
+				},
 			}
 		}
 		const allRetracted: Array<{
@@ -1904,11 +2047,13 @@ export class Cortex implements CortexInterface {
 			readonly unit: string
 		}> = [...claimPlan.retractions]
 		for (const item of claimPlan.retractions) {
+			signal.throwIfAborted()
 			await this.#memory.claims.retract(item.id, { signal })
 		}
 		for (const index of claimPlan.retractClaims) {
 			const added = filed.claims[index]
 			if (added !== undefined) {
+				signal.throwIfAborted()
 				await this.#memory.claims.retract(added.id, { signal })
 				allRetracted.push({
 					id: added.id,
@@ -1920,6 +2065,7 @@ export class Cortex implements CortexInterface {
 		for (const index of claimPlan.retractRevisions) {
 			const updated = filed.revisions[index]
 			if (updated !== undefined) {
+				signal.throwIfAborted()
 				await this.#memory.claims.retract(updated.id, { signal })
 				allRetracted.push({
 					id: updated.id,
@@ -1934,6 +2080,7 @@ export class Cortex implements CortexInterface {
 			claimUnits: claimPlan.claimUnits,
 			revisionUnits: claimPlan.revisionUnits,
 			...(input.limit !== undefined ? { limit: input.limit } : {}),
+			evaluator: this.#evaluator,
 		})
 		return {
 			filed,

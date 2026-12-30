@@ -190,18 +190,25 @@ export type CortexReasonCategory =
 	| 'apply'
 	| 'clarify'
 
+/** Names a unary symbolic math operator admitted by the frozen `orkestrel.reason-plan/v1` wire contract. */
+export type CortexReasonUnaryOp = Extract<MathOperation, 'round' | 'ceil' | 'floor' | 'abs'>
+
+/** Names a binary symbolic math operator admitted by the frozen `orkestrel.reason-plan/v1` wire contract. */
+export type CortexReasonBinaryOp = Exclude<MathOperation, CortexReasonUnaryOp> | 'ratio_percent'
+
 /** Names a symbolic math operator admitted by the frozen `orkestrel.reason-plan/v1` wire contract. */
-export type CortexReasonMathOp = MathOperation | 'ratio_percent'
+export type CortexReasonMathOp = CortexReasonUnaryOp | CortexReasonBinaryOp
 
 /**
  * Describes one tuple step inside the frozen `orkestrel.reason-plan/v1` wire contract.
  *
  * @remarks
- * Tuple positions mirror `orkestrel.reason-plan/v1` (`[out, op, left, right?]`) verbatim.
+ * Tuple positions mirror `orkestrel.reason-plan/v1` (`[out, unaryOp, left]` or
+ * `[out, binaryOp, left, right]`) verbatim.
  */
 export type CortexReasonStep =
-	| readonly [out: string, op: CortexReasonMathOp, left: string]
-	| readonly [out: string, op: CortexReasonMathOp, left: string, right: string]
+	| readonly [out: string, op: CortexReasonUnaryOp, left: string]
+	| readonly [out: string, op: CortexReasonBinaryOp, left: string, right: string]
 
 /**
  * Describes one flat condition inside the frozen `orkestrel.reason-plan/v1` wire contract.

@@ -80,7 +80,7 @@
 		"@orkestrel/csv": "^0.0.27",
 		"@orkestrel/database": "^0.0.41",
 		"@orkestrel/emitter": "^0.0.26",
-		"@orkestrel/intake": "^0.0.6",
+		"@orkestrel/intake": "file:c:/Users/mikes/WebstormProjects/cortex/tmp/tarballs/orkestrel-intake-0.0.7-103271bbe29e.tgz",
 		"@orkestrel/interpret": "^0.0.59",
 		"@orkestrel/memory": "^0.0.10",
 		"@orkestrel/probe": "^0.0.43",

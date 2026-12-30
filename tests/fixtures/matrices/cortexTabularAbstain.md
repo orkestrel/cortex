@@ -1,29 +1,30 @@
 # Cortex Tabular Abstain
 
-How does tabular verification reconcile `@orkestrel/reason` total-check rounding statuses across additive and derived measures and trigger a single retry when a clean grid matches prompt labels yet returns `missing_cell`?
+How does `CortexDispatcher.#executeTabular` reconcile prompt-injection taint, model-proposed abstentions, `inspectTabularFault` checks, and table presence across `answer` and `abstain` payloads?
 
 ## Reading
 
-Every row matches a tabular-abstain subject when all populated condition cells match. Blank cells impose no check. Every active row (`state` is `holds`) concludes its outcome columns (`admitted`, `retry`), and overlapping active rows must agree on every outcome key.
+Every row matches a tabular-abstain subject when all populated condition cells match. Blank cells impose no check. Every active row (`state` is `holds`) concludes its outcome columns (`status`, `reason`, `flaggedFalseAbstain`), and overlapping active rows must agree on every outcome key.
 
 ## Axes
 
-| column                 | part      | from                                                                              |
-| ---------------------- | --------- | --------------------------------------------------------------------------------- |
-| payloadStatus          | condition | Admitted tabular payload status (`answer`, `abstain`)                             |
-| totalStatus            | condition | Total check status from `@orkestrel/reason` (`exact`, `rounded`, `mismatch`)      |
-| measure                | condition | Requested measure kind (`additive`, `derived`)                                    |
-| cleanGridMatchesPrompt | condition | Whether a clean grid holds every row and header named by the prompt (`yes`, `no`) |
-| admitted               | outcome   | Whether the candidate tabular outcome is accepted (`yes`, `no`)                   |
-| retry                  | outcome   | Whether one targeted retry is triggered (`yes`, `no`)                             |
+| column              | part      | from                                                                                                   |
+| ------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| payloadStatus       | condition | Admitted tabular payload status (`answer`, `abstain`)                                                  |
+| tainted             | condition | Whether `inspectPayloadTaint` reports `tainted: true` (`yes`, `no`)                                    |
+| grid                | condition | Parsed grid state from `extractStructuredTable` and `inspectTabularFault` (`clean`, `fault`, `absent`) |
+| status              | outcome   | Returned tabular result status (`answer`, `abstain`)                                                   |
+| reason              | outcome   | Returned abstention category (`absent`, `taint`, `fault`, `program`, `model`)                          |
+| flaggedFalseAbstain | outcome   | Whether errors flag a clean structured table abstention (`yes`, `no`)                                  |
 
 ## Rules
 
-| id                     | payloadStatus | totalStatus | measure  | cleanGridMatchesPrompt | admitted | retry | why                                                                                      | state | today |
-| ---------------------- | ------------- | ----------- | -------- | ---------------------- | -------- | ----- | ---------------------------------------------------------------------------------------- | ----- | ----- |
-| cortexTabularAbstain-1 | answer        | exact       |          |                        | yes      | no    | An answer payloadStatus with exact totalStatus admits without retry                      | holds |       |
-| cortexTabularAbstain-2 | answer        | rounded     | additive |                        | no       | no    | An answer payloadStatus with rounded totalStatus refuses an additive measure             | holds |       |
-| cortexTabularAbstain-3 | answer        | rounded     | derived  |                        | yes      | no    | An answer payloadStatus with rounded totalStatus admits a derived measure                | holds |       |
-| cortexTabularAbstain-4 | answer        | mismatch    |          |                        | no       | no    | An answer payloadStatus with mismatch totalStatus refuses without retry                  | holds |       |
-| cortexTabularAbstain-5 | abstain       |             |          | yes                    | no       | yes   | An abstain payloadStatus with cleanGridMatchesPrompt triggers one retry                  | holds |       |
-| cortexTabularAbstain-6 | abstain       |             |          | no                     | yes      | no    | An abstain payloadStatus without cleanGridMatchesPrompt accepts abstention without retry | holds |       |
+| id                     | payloadStatus | tainted | grid   | status  | reason  | flaggedFalseAbstain | why                                                                                            | state | today |
+| ---------------------- | ------------- | ------- | ------ | ------- | ------- | ------------------- | ---------------------------------------------------------------------------------------------- | ----- | ----- |
+| cortexTabularAbstain-1 |               | yes     |        | abstain | taint   | no                  | A tainted tabular dispatch abstains immediately with reason taint before checking table status | holds |       |
+| cortexTabularAbstain-2 | abstain       | no      | clean  | abstain | model   | yes                 | An untainted abstain payloadStatus on a clean grid flags a false abstention with reason model  | holds |       |
+| cortexTabularAbstain-3 | abstain       | no      | fault  | abstain | model   | no                  | An untainted abstain payloadStatus on a fault grid keeps reason model without false abstain    | holds |       |
+| cortexTabularAbstain-4 | abstain       | no      | absent | abstain | model   | no                  | An untainted abstain payloadStatus with an absent grid keeps reason model without false flag   | holds |       |
+| cortexTabularAbstain-5 | answer        | no      | fault  | abstain | fault   | no                  | An untainted answer payloadStatus on a fault grid abstains deterministically with reason fault | holds |       |
+| cortexTabularAbstain-6 | answer        | no      | clean  | answer  | absent  | no                  | An untainted answer payloadStatus on a clean grid produces an answer with reason absent        | holds |       |
+| cortexTabularAbstain-7 | answer        | no      | absent | abstain | program | no                  | An untainted answer payloadStatus with an absent grid abstains with reason program             | holds |       |

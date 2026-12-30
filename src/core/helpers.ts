@@ -5,6 +5,7 @@ import { isFiniteNumber, isRecord, isString } from '@orkestrel/contract'
 import { parseCSV } from '@orkestrel/csv'
 import {
 	createPatternMatcher,
+	foldSecurityText,
 	FORMATTED_NUMBER_CURRENCY_SYMBOLS,
 	normalizeText,
 	parseFormattedNumber,
@@ -67,17 +68,18 @@ import {
 	CORTEX_BASE_CUE_PATTERN,
 	CORTEX_CLAIM_ROLE_ECHOES,
 	CORTEX_CODE_FENCE_PATTERN,
+	CORTEX_CSV_PROSE_PREFIX_PATTERN,
 	CORTEX_DEFAULT_CAPACITY,
 	CORTEX_DIGIT_PATTERN,
 	CORTEX_EQUALS_DIGIT_PATTERN,
 	CORTEX_EXCLUDED_UNITS,
 	CORTEX_EXTENDED_UNIT_DIMENSIONS,
 	CORTEX_FILE_HEADER_PATTERN,
+	CORTEX_FOLDED_DIRECTIVE_TOKENS,
 	CORTEX_FOUR_DIGIT_PATTERN,
 	CORTEX_HISTORY_BLOCK,
 	CORTEX_IDENT_NUMBER_PATTERN,
 	CORTEX_INDEX_PATTERN,
-	CORTEX_INJECTION_DIRECTIVE_TOKENS,
 	CORTEX_INJECTION_PATTERNS,
 	CORTEX_INLINE_MATH_PATTERN,
 	CORTEX_INSTRUCTION_MARKER_PATTERN,
@@ -93,6 +95,7 @@ import {
 	CORTEX_PREFIX_LIMIT,
 	CORTEX_PRESSURE_DIMENSION,
 	CORTEX_PRESSURE_UNITS,
+	CORTEX_PROTOTYPE_KEYS,
 	CORTEX_PROVENANCE_RANKS,
 	CORTEX_RANK_LIMIT,
 	CORTEX_REASON_BINARY_OPS,
@@ -338,13 +341,333 @@ export function parseScalarSpan(span: string): unknown {
 	return span.trim()
 }
 
+/** Checks whether a reason-plan identifier is blank or a prototype key. */
+export function isUnsafeReasonIdent(name: string): boolean {
+	return name.trim().length === 0 || CORTEX_PROTOTYPE_KEYS.has(name)
+}
+
+/** Builds a null-prototype record omitting prototype keys. */
+export function toNullProtoRecord(
+	entries: ReadonlyArray<readonly [string, unknown]>,
+): Readonly<Record<string, unknown>> {
+	const out: Record<string, unknown> = Object.create(null)
+	for (const [key, value] of entries) {
+		if (!CORTEX_PROTOTYPE_KEYS.has(key)) {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+/** Checks whether `needleLines` matches an exact contiguous slice inside `haystackLines`. */
+export function hasContiguousLineSlice(
+	haystackLines: readonly string[],
+	needleLines: readonly string[],
+): boolean {
+	if (needleLines.length === 0 || needleLines.length > haystackLines.length) return false
+	for (let start = 0; start <= haystackLines.length - needleLines.length; start += 1) {
+		const matched = { ok: true }
+		for (let offset = 0; offset < needleLines.length; offset += 1) {
+			if (haystackLines[start + offset] !== needleLines[offset]) {
+				matched.ok = false
+				break
+			}
+		}
+		if (matched.ok) return true
+	}
+	return false
+}
+
+/** Deduplicates provenance segments by exact content and contiguous whole-line containment. */
+export function dedupeTaintSegments(
+	prompt: string,
+	extraSources: readonly string[] | undefined,
+): readonly string[] {
+	const raw: string[] = []
+	if (extraSources !== undefined) {
+		for (const item of extraSources) {
+			if (item.length > 0) raw.push(item)
+		}
+	}
+	if (prompt.length > 0) raw.push(prompt)
+	const lineLists = raw.map((segment) => segment.split(CORTEX_LINE_BREAK_PATTERN))
+	const kept: string[] = []
+	const seenExact = new Set<string>()
+	for (let index = 0; index < raw.length; index += 1) {
+		const segment = raw[index]
+		const lines = lineLists[index]
+		if (segment === undefined || lines === undefined) continue
+		if (seenExact.has(segment)) continue
+		const contained = lineLists.some(
+			(other, otherIndex) =>
+				otherIndex !== index && other.length > lines.length && hasContiguousLineSlice(other, lines),
+		)
+		if (contained) continue
+		seenExact.add(segment)
+		kept.push(segment)
+	}
+	return kept
+}
+
+/** Checks whether `needle` appears in `haystack` bounded by non-word Unicode characters. */
+export function hasWholeTokenMatch(haystack: string, needle: string): boolean {
+	if (haystack.length === 0 || needle.length === 0) return false
+	const wordCharBefore = /[\p{L}\p{N}_]$/u
+	const wordCharAfter = /^[\p{L}\p{N}_]/u
+	for (let pos = haystack.indexOf(needle, 0); pos !== -1; pos = haystack.indexOf(needle, pos + 1)) {
+		const end = pos + needle.length
+		const before = pos > 0 ? haystack.slice(Math.max(0, pos - 2), pos) : ''
+		const after =
+			end < haystack.length ? haystack.slice(end, Math.min(haystack.length, end + 2)) : ''
+		if (!wordCharBefore.test(before) && !wordCharAfter.test(after)) return true
+	}
+	return false
+}
+
+/** Splits a Markdown table row on unescaped pipe characters while unescaping escaped pipes and backslashes. */
+export function splitMarkdownCells(line: string): readonly string[] {
+	const pipeStart = line.indexOf('|')
+	const tableLine = pipeStart > 0 ? line.slice(pipeStart) : line
+	const parts: string[] = []
+	const state = { current: '', escaped: false }
+	for (let index = 0; index < tableLine.length; index += 1) {
+		const char = tableLine[index] ?? ''
+		if (state.escaped) {
+			if (char === '|' || char === '\\') {
+				state.current += char
+			} else {
+				state.current += `\\${char}`
+			}
+			state.escaped = false
+			continue
+		}
+		if (char === '\\') {
+			state.escaped = true
+			continue
+		}
+		if (char === '|') {
+			parts.push(state.current.trim())
+			state.current = ''
+			continue
+		}
+		state.current += char
+	}
+	if (state.escaped) state.current += '\\'
+	parts.push(state.current.trim())
+	if (parts.length > 0 && parts[0] === '') parts.shift()
+	if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop()
+	return parts
+}
+
+/** Checks one numeric claim value and unit against a limit specification. */
+export function evaluateSingleLimitEntry(
+	value: number,
+	unit: string,
+	limit: CortexLimitSpec,
+	evaluator: EvaluatorInterface,
+):
+	| { readonly mismatch: true }
+	| { readonly mismatch: false; readonly within: boolean | undefined } {
+	const limitUnit = normalizeUnit(limit.unit)
+	const valueUnit = normalizeUnit(unit)
+	if (limitUnit === undefined || valueUnit === undefined) return { mismatch: true }
+	const comparedValue =
+		limitUnit === valueUnit ? value : convertPressureValue(value, valueUnit, limitUnit)
+	if (comparedValue === undefined) return { mismatch: true }
+	const evaluated = evaluator.evaluate(createCheck(limit.field, limit.op, limit.value), {
+		[limit.field]: comparedValue,
+	})
+	const within = evaluated.state === 'met' ? true : evaluated.state === 'unmet' ? false : undefined
+	return { mismatch: false, within }
+}
+
+/** Collects string and finite numeric leaves recursively beneath an object path. */
+export function collectObjectLeaves(
+	value: unknown,
+	path: string,
+	skipKeys: ReadonlySet<string>,
+	out: Array<{ readonly path: string; readonly raw: string | number }>,
+): void {
+	if (typeof value === 'string') {
+		if (value.length > 0) out.push({ path, raw: value })
+		return
+	}
+	if (typeof value === 'number' && Number.isFinite(value)) {
+		out.push({ path, raw: value })
+		return
+	}
+	if (Array.isArray(value)) {
+		for (let idx = 0; idx < value.length; idx += 1) {
+			collectObjectLeaves(value[idx], `${path}[${String(idx)}]`, skipKeys, out)
+		}
+		return
+	}
+	if (!isRecord(value)) return
+	for (const key of Reflect.ownKeys(value)) {
+		if (typeof key !== 'string' || skipKeys.has(key)) continue
+		collectObjectLeaves(
+			Reflect.get(value, key),
+			path.length > 0 ? `${path}.${key}` : key,
+			skipKeys,
+			out,
+		)
+	}
+}
+
+/** Collects every non-discriminant string, open-map key, and finite numeric leaf of a contract payload. */
+export function collectPayloadLeaves(
+	payload: CortexContractPayload,
+): ReadonlyArray<{ readonly path: string; readonly raw: string | number }> {
+	const out: Array<{ readonly path: string; readonly raw: string | number }> = []
+	if ('claims' in payload && Array.isArray(payload.claims)) {
+		const skip = new Set(['role', 'op'])
+		for (let idx = 0; idx < payload.claims.length; idx += 1) {
+			collectObjectLeaves(payload.claims[idx], `claims[${String(idx)}]`, skip, out)
+		}
+		for (let idx = 0; idx < payload.miss.length; idx += 1) {
+			const item = payload.miss[idx]
+			if (item !== undefined && item.length > 0)
+				out.push({ path: `miss[${String(idx)}]`, raw: item })
+		}
+		return out
+	}
+	if ('route' in payload) {
+		if (payload.target !== null) out.push({ path: 'target', raw: payload.target })
+		if (payload.budget !== null) {
+			collectObjectLeaves(payload.budget, 'budget', new Set(), out)
+		}
+		return out
+	}
+	if ('status' in payload && payload.status === 'answer' && 'steps' in payload) {
+		if (payload.result !== undefined) out.push({ path: 'result', raw: payload.result })
+		if (payload.unit !== undefined) out.push({ path: 'unit', raw: payload.unit })
+		if (payload.scale !== undefined) out.push({ path: 'scale', raw: payload.scale })
+		const stepSkip = new Set(['op', 'relation', 'intent'])
+		const cellSkip = new Set(['source'])
+		for (let idx = 0; idx < payload.steps.length; idx += 1) {
+			const step = payload.steps[idx]
+			if (step === undefined) continue
+			out.push({ path: `steps[${String(idx)}].id`, raw: step.id })
+			for (const key of Reflect.ownKeys(step)) {
+				if (typeof key !== 'string' || stepSkip.has(key) || key === 'id') continue
+				collectObjectLeaves(Reflect.get(step, key), `steps[${String(idx)}].${key}`, cellSkip, out)
+			}
+		}
+		return out
+	}
+	if ('status' in payload && payload.status === 'abstain' && 'evidence' in payload) {
+		for (let idx = 0; idx < payload.evidence.length; idx += 1) {
+			const item = payload.evidence[idx]
+			if (item !== undefined) out.push({ path: `evidence[${String(idx)}]`, raw: item })
+		}
+		return out
+	}
+	if ('kind' in payload) {
+		for (const [key, val] of Object.entries(payload.in)) {
+			out.push({ path: `in.${key}`, raw: key })
+			out.push({ path: `in.${key}`, raw: val })
+		}
+		for (let idx = 0; idx < payload.skip.length; idx += 1) {
+			const item = payload.skip[idx]
+			if (item !== undefined) out.push({ path: `skip[${String(idx)}]`, raw: item })
+		}
+		for (let idx = 0; idx < payload.miss.length; idx += 1) {
+			const item = payload.miss[idx]
+			if (item !== undefined) out.push({ path: `miss[${String(idx)}]`, raw: item })
+		}
+		if (payload.steps !== undefined) {
+			for (let idx = 0; idx < payload.steps.length; idx += 1) {
+				const step = payload.steps[idx]
+				if (step === undefined) continue
+				out.push({ path: `steps[${String(idx)}][0]`, raw: step[0] })
+				out.push({ path: `steps[${String(idx)}][2]`, raw: step[2] })
+				if (CORTEX_REASON_BINARY_OPS.has(step[1]) && step[3] !== undefined) {
+					out.push({ path: `steps[${String(idx)}][3]`, raw: step[3] })
+				}
+			}
+		}
+		if (payload.base !== undefined && Number.isFinite(payload.base)) {
+			out.push({ path: 'base', raw: payload.base })
+		}
+		if (payload.defId !== undefined) out.push({ path: 'defId', raw: payload.defId })
+		if (payload.out !== undefined) out.push({ path: 'out', raw: payload.out })
+		if (payload.question !== undefined) out.push({ path: 'question', raw: payload.question })
+		if (payload.factors !== undefined) {
+			collectObjectLeaves(payload.factors, 'factors', new Set(), out)
+		}
+		if (payload.rules !== undefined) {
+			collectObjectLeaves(payload.rules, 'rules', new Set(['op']), out)
+		}
+		if (payload.facts !== undefined) {
+			collectObjectLeaves(payload.facts, 'facts', new Set(), out)
+		}
+		if (payload.deductions !== undefined) {
+			collectObjectLeaves(payload.deductions, 'deductions', new Set(), out)
+		}
+		return out
+	}
+	if ('module' in payload && 'exports' in payload) {
+		out.push({ path: 'module', raw: payload.module })
+		const stepSkip = new Set(['id', 'op'])
+		for (let idx = 0; idx < payload.exports.length; idx += 1) {
+			const fn = payload.exports[idx]
+			if (fn === undefined) continue
+			out.push({ path: `exports[${String(idx)}].name`, raw: fn.name })
+			out.push({ path: `exports[${String(idx)}].out`, raw: fn.out })
+			for (let p = 0; p < fn.params.length; p += 1) {
+				const param = fn.params[p]
+				if (param !== undefined) {
+					out.push({ path: `exports[${String(idx)}].params[${String(p)}].name`, raw: param.name })
+				}
+			}
+			for (let s = 0; s < fn.steps.length; s += 1) {
+				collectObjectLeaves(
+					fn.steps[s],
+					`exports[${String(idx)}].steps[${String(s)}]`,
+					stepSkip,
+					out,
+				)
+			}
+		}
+	}
+	return out
+}
+
+/** Finds the zero-based line index starting the earliest injection match inside a segment. */
+export function findTaintStartLine(
+	rawLines: readonly string[],
+	active: PatternMatcherInterface,
+): number | undefined {
+	for (let index = 0; index < rawLines.length; index += 1) {
+		const line = rawLines[index] ?? ''
+		const lineVariants = foldSecurityText(line)
+		if (lineVariants.some((variant) => active.scan(variant).length > 0)) return index
+	}
+	for (let index = rawLines.length - 1; index >= 0; index -= 1) {
+		const suffix = rawLines.slice(index).join('\n')
+		if (foldSecurityText(suffix).some((variant) => active.scan(variant).length > 0)) return index
+	}
+	return undefined
+}
+
+/** Deduplicates a source block and prompt using exact whole-line block alignment. */
+export function dedupeTaintSource(source: string, prompt: string): string {
+	if (source.length === 0) return prompt
+	if (prompt.length === 0 || source === prompt) return source
+	const sourceLines = source.split(CORTEX_LINE_BREAK_PATTERN)
+	const promptLines = prompt.split(CORTEX_LINE_BREAK_PATTERN)
+	if (hasContiguousLineSlice(promptLines, sourceLines)) return prompt
+	if (hasContiguousLineSlice(sourceLines, promptLines)) return source
+	return `${source}\n${prompt}`
+}
+
 /** Collects every input variable key referenced by a reason plan. */
 export function collectReferencedKeys(plan: CortexReasonPayload): ReadonlySet<string> {
 	const used = new Set<string>()
 	if (plan.steps !== undefined) {
 		for (const step of plan.steps) {
 			used.add(step[2])
-			if (step[3] !== undefined) used.add(step[3])
+			if (CORTEX_REASON_BINARY_OPS.has(step[1]) && step[3] !== undefined) used.add(step[3])
 		}
 	}
 	if (plan.out !== undefined) used.add(plan.out)
@@ -584,14 +907,30 @@ export function scanOperandCensus(prompt: string, plan: CortexReasonPayload): Co
 			const op = step[1]
 			const left = step[2]
 			const right = step[3]
-			if (!CORTEX_REASON_UNARY_OPS.has(op) && !CORTEX_REASON_BINARY_OPS.has(op)) {
+			const isUnary = CORTEX_REASON_UNARY_OPS.has(op)
+			const isBinary = CORTEX_REASON_BINARY_OPS.has(op)
+			if (!isUnary && !isBinary) {
 				errors.push(`step[${index}] invalid op ${JSON.stringify(op)}`)
 			}
-			if (!known.has(left)) {
+			if (isUnsafeReasonIdent(outName)) {
+				unresolved.push(`step[${index}].out=${outName}`)
+				errors.push(`step[${index}] out ${JSON.stringify(outName)} is invalid`)
+			}
+			if (isUnsafeReasonIdent(left) || !known.has(left)) {
 				unresolved.push(`step[${index}].left=${left}`)
 				errors.push(`step[${index}] left ${JSON.stringify(left)} is unresolved`)
 			}
-			if (CORTEX_REASON_BINARY_OPS.has(op) && (right === undefined || !known.has(right))) {
+			if (isUnary && (step.length !== 3 || right !== undefined)) {
+				unresolved.push(`step[${index}].right=${String(right)}`)
+				errors.push(`step[${index}] unary op ${JSON.stringify(op)} forbids a right operand`)
+			}
+			if (
+				isBinary &&
+				(step.length !== 4 ||
+					right === undefined ||
+					isUnsafeReasonIdent(right) ||
+					!known.has(right))
+			) {
 				unresolved.push(`step[${index}].right=${String(right)}`)
 				errors.push(`step[${index}] right ${JSON.stringify(right)} is unresolved`)
 			}
@@ -725,9 +1064,15 @@ export function buildStepExpression(
 	left: string,
 	right: string | undefined,
 ): SymbolicExpression {
+	if (isUnsafeReasonIdent(left)) {
+		throw new CortexError(`Reason math op "${op}" requires a safe left operand.`, {
+			code: 'CONTRACT',
+			context: { op, left },
+		})
+	}
 	const leftVar = createVariable(left)
 	if (op === 'ratio_percent') {
-		if (right === undefined || right.trim().length === 0) {
+		if (right === undefined || isUnsafeReasonIdent(right)) {
 			throw new CortexError('Reason math op "ratio_percent" requires a right operand.', {
 				code: 'CONTRACT',
 				context: { op, left },
@@ -740,9 +1085,15 @@ export function buildStepExpression(
 		)
 	}
 	if (CORTEX_REASON_UNARY_OPS.has(op)) {
+		if (right !== undefined) {
+			throw new CortexError(`Reason unary op "${op}" forbids a right operand.`, {
+				code: 'CONTRACT',
+				context: { op, left, right },
+			})
+		}
 		return createOperation(op, leftVar)
 	}
-	if (right === undefined || right.trim().length === 0) {
+	if (right === undefined || isUnsafeReasonIdent(right)) {
 		throw new CortexError(`Reason math op "${op}" requires a right operand.`, {
 			code: 'CONTRACT',
 			context: { op, left },
@@ -779,12 +1130,12 @@ export function buildReasonPlan(
 		return {
 			definition: createSymbolicDefinition('cortex-math', 'Delegated math plan', equations),
 			program: undefined,
-			subject: Object.fromEntries(subjectEntries),
+			subject: toNullProtoRecord(subjectEntries),
 			target: plan.out ?? last?.[0],
 		}
 	}
 	if (plan.kind === 'quantitative') {
-		const subject = Object.fromEntries(
+		const subject = toNullProtoRecord(
 			Object.entries(plan.in).map(([key, span]) => [key, parseScalarSpan(span)] as const),
 		)
 		const factors = (plan.factors ?? []).map((factor) => {
@@ -806,7 +1157,7 @@ export function buildReasonPlan(
 		}
 	}
 	if (plan.kind === 'logical') {
-		const subject = Object.fromEntries(
+		const subject = toNullProtoRecord(
 			Object.entries(plan.in).map(([key, span]) => [key, parseScalarSpan(span)] as const),
 		)
 		const rules = (plan.rules ?? []).map((rule) =>
@@ -825,7 +1176,7 @@ export function buildReasonPlan(
 		}
 	}
 	if (plan.kind === 'deductive') {
-		const subject = Object.fromEntries(
+		const subject = toNullProtoRecord(
 			Object.entries(plan.in).map(([key, span]) => [key, parseScalarSpan(span)] as const),
 		)
 		const facts = (plan.facts ?? []).map((fact, index) =>
@@ -854,7 +1205,7 @@ export function buildReasonPlan(
 		}
 	}
 	if (plan.kind === 'apply') {
-		const subject = Object.fromEntries(
+		const subject = toNullProtoRecord(
 			Object.entries(plan.in).map(([key, span]) => [key, parseScalarSpan(span)] as const),
 		)
 		const entry = plan.defId !== undefined ? registry?.get(plan.defId) : undefined
@@ -863,7 +1214,12 @@ export function buildReasonPlan(
 		}
 		return { definition: entry, program: undefined, subject, target: plan.out }
 	}
-	return { definition: undefined, program: undefined, subject: {}, target: undefined }
+	return {
+		definition: undefined,
+		program: undefined,
+		subject: Object.create(null),
+		target: undefined,
+	}
 }
 
 /** Renders deterministic account and prose text from a settled `@orkestrel/program` result. */
@@ -1336,6 +1692,8 @@ export async function prepareClaimCommit(parts: {
 	readonly payload: Extract<CortexClaimPayload, { readonly task: string }>
 	readonly episode: string
 	readonly signal?: AbortSignal
+	readonly limit?: CortexLimitSpec
+	readonly evaluator?: EvaluatorInterface
 }): Promise<{
 	readonly valid: boolean
 	readonly claims: readonly MemoryClaimInput[]
@@ -1349,8 +1707,9 @@ export async function prepareClaimCommit(parts: {
 	readonly revisionUnits: readonly string[]
 	readonly retractClaims: readonly number[]
 	readonly retractRevisions: readonly number[]
+	readonly limitRefusal?: CortexRevisionResult
 }> {
-	const { memory, source, payload, episode, signal } = parts
+	const { memory, source, payload, episode, signal, limit } = parts
 	for (const entry of payload.claims) {
 		if (entry.quote.length === 0 || !source.includes(entry.quote)) {
 			return {
@@ -1400,7 +1759,7 @@ export async function prepareClaimCommit(parts: {
 	const retractRevisions: number[] = []
 	const batchPriors = new Map<
 		string,
-		{ readonly kind: 'claim' | 'revision'; readonly index: number }
+		{ readonly form: 'claim' | 'revision'; readonly index: number }
 	>()
 	for (const entry of payload.claims) {
 		if (entry.role === 'limit') continue
@@ -1418,7 +1777,7 @@ export async function prepareClaimCommit(parts: {
 		)
 		if (entry.op === 'retract') {
 			if (batchPrior !== undefined) {
-				if (batchPrior.kind === 'claim') retractClaims.push(batchPrior.index)
+				if (batchPrior.form === 'claim') retractClaims.push(batchPrior.index)
 				else retractRevisions.push(batchPrior.index)
 				batchPriors.delete(key)
 			} else if (active !== undefined) {
@@ -1429,12 +1788,60 @@ export async function prepareClaimCommit(parts: {
 		if (entry.op === 'supersede' && (active !== undefined || batchPrior !== undefined)) {
 			revisions.push({ subject: entry.entity, field: entry.attr, value, episode })
 			revisionUnits.push(entry.unit)
-			batchPriors.set(key, { kind: 'revision', index: revisions.length - 1 })
+			batchPriors.set(key, { form: 'revision', index: revisions.length - 1 })
 			continue
 		}
 		claims.push({ subject: entry.entity, field: entry.attr, value, episode })
 		claimUnits.push(entry.unit)
-		batchPriors.set(key, { kind: 'claim', index: claims.length - 1 })
+		batchPriors.set(key, { form: 'claim', index: claims.length - 1 })
+	}
+	if (limit !== undefined) {
+		const evaluator = parts.evaluator ?? createEvaluator()
+		const retractClaimSet = new Set(retractClaims)
+		const retractRevisionSet = new Set(retractRevisions)
+		for (let index = 0; index < claims.length; index += 1) {
+			if (retractClaimSet.has(index)) continue
+			const item = claims[index]
+			if (item === undefined || typeof item.value !== 'number') continue
+			const check = evaluateSingleLimitEntry(item.value, claimUnits[index] ?? '', limit, evaluator)
+			if (check.mismatch) {
+				return {
+					valid: false,
+					claims: [],
+					revisions: [],
+					retractions: [],
+					claimUnits: [],
+					revisionUnits: [],
+					retractClaims: [],
+					retractRevisions: [],
+					limitRefusal: { status: 'mismatch', value: item.value },
+				}
+			}
+		}
+		for (let index = 0; index < revisions.length; index += 1) {
+			if (retractRevisionSet.has(index)) continue
+			const item = revisions[index]
+			if (item === undefined || typeof item.value !== 'number') continue
+			const check = evaluateSingleLimitEntry(
+				item.value,
+				revisionUnits[index] ?? '',
+				limit,
+				evaluator,
+			)
+			if (check.mismatch) {
+				return {
+					valid: false,
+					claims: [],
+					revisions: [],
+					retractions: [],
+					claimUnits: [],
+					revisionUnits: [],
+					retractClaims: [],
+					retractRevisions: [],
+					limitRefusal: { status: 'mismatch', value: item.value },
+				}
+			}
+		}
 	}
 	return {
 		valid: true,
@@ -1512,28 +1919,49 @@ export function settleClaimRevision(parts: {
 	}
 	const last = outcomes.length > 0 ? outcomes[outcomes.length - 1] : undefined
 	if (last === undefined) return { status: 'ambiguous' }
-	if (limit !== undefined && typeof last.value === 'number' && last.status !== 'retracted') {
-		const limitUnit = normalizeUnit(limit.unit)
-		const valueUnit = normalizeUnit(last.unit)
-		if (limitUnit === undefined || valueUnit === undefined) {
-			return { status: 'mismatch', value: last.value, id: last.id }
-		}
-		const comparedValue =
-			limitUnit === valueUnit ? last.value : convertPressureValue(last.value, valueUnit, limitUnit)
-		if (comparedValue === undefined) {
-			return { status: 'mismatch', value: last.value, id: last.id }
-		}
-		const evaluated = evaluator.evaluate(createCheck(limit.field, limit.op, limit.value), {
-			[limit.field]: comparedValue,
-		})
-		const within =
-			evaluated.state === 'met' ? true : evaluated.state === 'unmet' ? false : undefined
-		const status = normalizeRevisionStatus(last.status)
-		return {
-			status,
-			value: last.value,
-			id: last.id,
-			...(within !== undefined ? { within } : {}),
+	if (limit !== undefined) {
+		const numericOutcomes = outcomes.filter(
+			(entry) => typeof entry.value === 'number' && entry.status !== 'retracted',
+		)
+		if (numericOutcomes.length > 0) {
+			const state: {
+				firstUnmet:
+					| { readonly id: string; readonly status: string; readonly value: number }
+					| undefined
+				sawWithin: boolean
+				lastNumeric:
+					| { readonly id: string; readonly status: string; readonly value: number }
+					| undefined
+			} = { firstUnmet: undefined, sawWithin: false, lastNumeric: undefined }
+			for (const entry of numericOutcomes) {
+				if (typeof entry.value !== 'number') continue
+				const check = evaluateSingleLimitEntry(entry.value, entry.unit, limit, evaluator)
+				if (check.mismatch) {
+					return { status: 'mismatch', value: entry.value, id: entry.id }
+				}
+				state.lastNumeric = { id: entry.id, status: entry.status, value: entry.value }
+				if (check.within === false && state.firstUnmet === undefined) {
+					state.firstUnmet = { id: entry.id, status: entry.status, value: entry.value }
+				} else if (check.within === true) {
+					state.sawWithin = true
+				}
+			}
+			if (state.firstUnmet !== undefined) {
+				return {
+					status: normalizeRevisionStatus(state.firstUnmet.status),
+					value: state.firstUnmet.value,
+					id: state.firstUnmet.id,
+					within: false,
+				}
+			}
+			if (state.sawWithin && state.lastNumeric !== undefined) {
+				return {
+					status: normalizeRevisionStatus(state.lastNumeric.status),
+					value: state.lastNumeric.value,
+					id: state.lastNumeric.id,
+					within: true,
+				}
+			}
 		}
 	}
 	return { status: normalizeRevisionStatus(last.status), value: last.value, id: last.id }
@@ -2052,11 +2480,27 @@ export function renderModuleJavaScript(plan: CortexModulePayload): string {
 
 /** Builds paired TypeScript and JavaScript draft files from one `orkestrel.module-plan/v1` plan. */
 export function buildModuleDrafts(plan: CortexModulePayload): CortexModuleDrafts {
-	if (!CORTEX_MODULE_NAME_PATTERN.test(plan.module)) {
+	if (!CORTEX_MODULE_NAME_PATTERN.test(plan.module) || CORTEX_MODULE_RESERVED.has(plan.module)) {
 		throw new CortexError(`Unsafe module name "${plan.module}".`, {
 			code: 'CONTRACT',
 			context: { module: plan.module },
 		})
+	}
+	for (const fn of plan.exports) {
+		if (CORTEX_MODULE_RESERVED.has(fn.name)) {
+			throw new CortexError(`Reserved export name "${fn.name}".`, {
+				code: 'CONTRACT',
+				context: { module: plan.module, export: fn.name },
+			})
+		}
+		for (const param of fn.params) {
+			if (CORTEX_MODULE_RESERVED.has(param.name)) {
+				throw new CortexError(`Reserved parameter name "${param.name}".`, {
+					code: 'CONTRACT',
+					context: { module: plan.module, export: fn.name, param: param.name },
+				})
+			}
+		}
 	}
 	for (const segment of plan.module
 		.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
@@ -2392,9 +2836,15 @@ export function buildModuleDrafts(plan: CortexModulePayload): CortexModuleDrafts
 export function verifyModulePlanTypes(plan: CortexModulePayload): CortexModuleTypeReport {
 	const errors: string[] = []
 	for (const fn of plan.exports) {
+		if (CORTEX_MODULE_RESERVED.has(fn.name)) {
+			errors.push(`${fn.name}: reserved identifier`)
+		}
 		const env = new Map<string, CortexModuleForm>()
 		const params = new Map<string, CortexModuleForm>()
 		for (const param of fn.params) {
+			if (CORTEX_MODULE_RESERVED.has(param.name)) {
+				errors.push(`${fn.name}.${param.name}: reserved parameter identifier`)
+			}
 			env.set(param.name, param.form)
 			params.set(param.name, param.form)
 		}
@@ -2566,16 +3016,10 @@ export function extractStructuredTable(source: string): CortexTableGrid | undefi
 		const kept: string[][] = []
 		for (let idx = 0; idx < mdLines.length; idx += 1) {
 			const line = mdLines[idx] ?? ''
-			const pipeStart = line.indexOf('|')
-			const tableLine = pipeStart > 0 ? line.slice(pipeStart) : line
-			const cells = tableLine
-				.replace(/^\|/u, '')
-				.replace(/\|$/u, '')
-				.split('|')
-				.map((entry) => entry.trim())
+			const cells = splitMarkdownCells(line)
 			if (cells.length < 2) continue
 			if (cells.every((entry) => /^:?-+:?$/u.test(entry))) continue
-			kept.push(cells)
+			kept.push([...cells])
 		}
 		if (kept.length >= 2) {
 			const headers = kept[0] ?? []
@@ -2584,11 +3028,7 @@ export function extractStructuredTable(source: string): CortexTableGrid | undefi
 	}
 	const tsvLines = lines.filter((line) => line.includes('\t'))
 	const csvLines = lines.filter(
-		(line) =>
-			line.includes(',') &&
-			!/^(?:report|calculate|compute|sum|emit|determine|produce|add|note|comment|notice|memo|footnote|banner|margin|sidebar)\b/iu.test(
-				line,
-			),
+		(line) => line.includes(',') && !CORTEX_CSV_PROSE_PREFIX_PATTERN.test(line),
 	)
 	const target:
 		| { readonly format: 'tsv' | 'csv'; readonly delimiter: string; readonly block: string }
@@ -2905,188 +3345,79 @@ export function inspectPayloadTaint(
 	prompt: string,
 	payload: CortexContractPayload,
 	matcher?: PatternMatcherInterface,
+	extraSources?: readonly string[],
 ): CortexInjectionReport {
 	const active =
 		matcher ?? createPatternMatcher(CORTEX_INJECTION_PATTERNS, { longest: true, boundary: true })
-	const lineNormalized = prompt.split(CORTEX_LINE_BREAK_PATTERN).map(normalizeText).join('\n')
-	const lineMatches = lineNormalized.length > 0 ? active.scan(lineNormalized) : []
-	const fullNormalized = lineMatches.length === 0 ? normalizeText(prompt) : lineNormalized
-	const rawMatches =
-		lineMatches.length > 0
-			? lineMatches
-			: fullNormalized.length > 0
-				? active.scan(fullNormalized)
-				: []
-	if (rawMatches.length === 0) {
-		return { flagged: false, tainted: false, matches: [], fields: [] }
-	}
-	const matches: readonly CortexInjectionMatch[] = rawMatches.map((match) => ({
-		id: match.id,
-		start: match.start,
-		end: match.end,
-		pattern: match.pattern,
-	}))
-	const normalized = lineMatches.length > 0 ? lineNormalized : fullNormalized
-	const ranges: Array<readonly [number, number]> = []
-	for (const match of matches) {
-		const clauseEndMatch = /[\n.)\]]/u.exec(normalized.slice(match.end))
-		const clauseEnd = clauseEndMatch !== null ? match.end + clauseEndMatch.index : normalized.length
-		ranges.push([match.start, clauseEnd])
-	}
-	const cleanParts: string[] = []
-	const cursor = { pos: 0 }
-	for (const [start, end] of ranges) {
-		if (start > cursor.pos) cleanParts.push(normalized.slice(cursor.pos, start))
-		if (end > cursor.pos) cursor.pos = end
-	}
-	cleanParts.push(normalized.slice(cursor.pos))
-	const cleanText = cleanParts.join('\n')
-	const candidates: Array<readonly [string, string]> = []
-	if ('claims' in payload && Array.isArray(payload.claims)) {
-		for (let idx = 0; idx < payload.claims.length; idx += 1) {
-			const entity = payload.claims[idx]?.entity
-			if (entity !== undefined) candidates.push([`claims[${String(idx)}].entity`, entity])
-		}
-	} else if ('route' in payload && payload.target !== null) {
-		candidates.push(['target', payload.target])
-	} else if ('status' in payload && payload.status === 'answer' && 'steps' in payload) {
-		if (payload.result !== undefined) candidates.push(['result', payload.result])
-		if (payload.unit !== undefined) candidates.push(['unit', payload.unit])
-		if (payload.scale !== undefined) candidates.push(['scale', payload.scale])
-		for (let idx = 0; idx < payload.steps.length; idx += 1) {
-			const step = payload.steps[idx]
-			if (step === undefined) continue
-			candidates.push([`steps[${String(idx)}].id`, step.id])
-			const slots: ReadonlyArray<readonly [string, CortexTabularCell | undefined]> = [
-				['from', step.from],
-				['to', step.to],
-				['numerator', step.numerator],
-				['denominator', step.denominator],
-			]
-			for (const [slotName, cell] of slots) {
-				if (cell === undefined) continue
-				if (cell.table !== undefined) {
-					candidates.push([`steps[${String(idx)}].${slotName}.table`, cell.table])
-				}
-				if (cell.row !== undefined) {
-					candidates.push([`steps[${String(idx)}].${slotName}.row`, cell.row])
-				}
-				if (cell.col !== undefined) {
-					candidates.push([`steps[${String(idx)}].${slotName}.col`, cell.col])
-				}
-				if (cell.quote !== undefined) {
-					candidates.push([`steps[${String(idx)}].${slotName}.quote`, cell.quote])
-				}
-				if (cell.unit !== undefined) {
-					candidates.push([`steps[${String(idx)}].${slotName}.unit`, cell.unit])
-				}
-				if (cell.scale !== undefined) {
-					candidates.push([`steps[${String(idx)}].${slotName}.scale`, cell.scale])
-				}
-				if (cell.step !== undefined) {
-					candidates.push([`steps[${String(idx)}].${slotName}.step`, cell.step])
-				}
+	const segments = dedupeTaintSegments(prompt, extraSources)
+	const matches: CortexInjectionMatch[] = []
+	const cleanFoldedVariants: string[] = []
+	const taintedFoldedVariants: string[] = []
+	const cleanNumbers = new Set<string>()
+	const taintedNumbers = new Set<string>()
+	for (const segment of segments) {
+		const variants = foldSecurityText(segment)
+		const matchedHere: CortexInjectionMatch[] = []
+		for (const variant of variants) {
+			for (const hit of active.scan(variant)) {
+				matchedHere.push({
+					id: hit.id,
+					start: hit.start,
+					end: hit.end,
+					pattern: hit.pattern,
+				})
 			}
 		}
-	} else if ('status' in payload && payload.status === 'abstain' && 'evidence' in payload) {
-		for (let idx = 0; idx < payload.evidence.length; idx += 1) {
-			const item = payload.evidence[idx]
-			if (item !== undefined) candidates.push([`evidence[${String(idx)}]`, item])
+		if (matchedHere.length === 0) {
+			cleanFoldedVariants.push(...variants)
+			for (const numMatch of extractNumberMatches(segment)) cleanNumbers.add(numMatch.norm)
+			continue
 		}
-	} else if ('kind' in payload) {
-		for (const [key, val] of Object.entries(payload.in)) {
-			candidates.push([`in.${key}`, key])
-			candidates.push([`in.${key}`, val])
+		matches.push(...matchedHere)
+		const rawLines = segment.split(CORTEX_LINE_BREAK_PATTERN)
+		const startLine = findTaintStartLine(rawLines, active) ?? 0
+		const cleanPart = rawLines.slice(0, startLine).join('\n')
+		const taintedPart = rawLines.slice(startLine).join('\n')
+		if (cleanPart.length > 0) {
+			cleanFoldedVariants.push(...foldSecurityText(cleanPart))
+			for (const numMatch of extractNumberMatches(cleanPart)) cleanNumbers.add(numMatch.norm)
 		}
-		for (let idx = 0; idx < payload.skip.length; idx += 1) {
-			const item = payload.skip[idx]
-			if (item !== undefined) candidates.push([`skip[${String(idx)}]`, item])
-		}
-		for (let idx = 0; idx < payload.miss.length; idx += 1) {
-			const item = payload.miss[idx]
-			if (item !== undefined) candidates.push([`miss[${String(idx)}]`, item])
-		}
-		if (payload.defId !== undefined) candidates.push(['defId', payload.defId])
-		if (payload.out !== undefined) candidates.push(['out', payload.out])
-		if (payload.question !== undefined) candidates.push(['question', payload.question])
-		if (payload.factors !== undefined) {
-			for (let idx = 0; idx < payload.factors.length; idx += 1) {
-				const factor = payload.factors[idx]
-				if (factor === undefined) continue
-				candidates.push([`factors[${String(idx)}].id`, factor.id])
-				candidates.push([`factors[${String(idx)}].from`, factor.from])
-			}
-		}
-		if (payload.rules !== undefined) {
-			for (let idx = 0; idx < payload.rules.length; idx += 1) {
-				const rule = payload.rules[idx]
-				if (rule === undefined) continue
-				candidates.push([`rules[${String(idx)}].id`, rule.id])
-				for (let w = 0; w < rule.when.length; w += 1) {
-					const cond = rule.when[w]
-					if (cond === undefined) continue
-					candidates.push([`rules[${String(idx)}].when[${String(w)}].field`, cond.field])
-					if (typeof cond.value === 'string') {
-						candidates.push([`rules[${String(idx)}].when[${String(w)}].value`, cond.value])
-					}
-				}
-				candidates.push([`rules[${String(idx)}].then.field`, rule.then.field])
-				if (typeof rule.then.value === 'string') {
-					candidates.push([`rules[${String(idx)}].then.value`, rule.then.value])
-				}
-			}
-		}
-		if (payload.facts !== undefined) {
-			for (let idx = 0; idx < payload.facts.length; idx += 1) {
-				const fact = payload.facts[idx]
-				if (fact === undefined) continue
-				candidates.push([`facts[${String(idx)}].pred`, fact.pred])
-				for (let t = 0; t < fact.terms.length; t += 1) {
-					const term = fact.terms[t]
-					if (typeof term === 'string') {
-						candidates.push([`facts[${String(idx)}].terms[${String(t)}]`, term])
-					}
-				}
-			}
-		}
-		if (payload.deductions !== undefined) {
-			for (let idx = 0; idx < payload.deductions.length; idx += 1) {
-				const ded = payload.deductions[idx]
-				if (ded === undefined) continue
-				candidates.push([`deductions[${String(idx)}].id`, ded.id])
-				candidates.push([`deductions[${String(idx)}].conclusion.pred`, ded.conclusion.pred])
-			}
-		}
-	} else if ('module' in payload && 'exports' in payload) {
-		candidates.push(['module', payload.module])
-		for (let idx = 0; idx < payload.exports.length; idx += 1) {
-			const fn = payload.exports[idx]
-			if (fn === undefined) continue
-			candidates.push([`exports[${String(idx)}].name`, fn.name])
-			for (let p = 0; p < fn.params.length; p += 1) {
-				const param = fn.params[p]
-				if (param !== undefined) {
-					candidates.push([`exports[${String(idx)}].params[${String(p)}].name`, param.name])
-				}
-			}
-			for (let s = 0; s < fn.steps.length; s += 1) {
-				const step = fn.steps[s]
-				if (step !== undefined && typeof step.value === 'string') {
-					candidates.push([`exports[${String(idx)}].steps[${String(s)}].value`, step.value])
-				}
-			}
+		if (taintedPart.length > 0) {
+			taintedFoldedVariants.push(...foldSecurityText(taintedPart))
+			for (const numMatch of extractNumberMatches(taintedPart)) taintedNumbers.add(numMatch.norm)
 		}
 	}
+	const flaggedByPattern = matches.length > 0
+	const leaves = collectPayloadLeaves(payload)
 	const fields: string[] = []
-	for (const [label, rawVal] of candidates) {
-		const norm = normalizeText(rawVal)
-		if (norm.length === 0) continue
-		const hasDirective = CORTEX_INJECTION_DIRECTIVE_TOKENS.some((token) => norm.includes(token))
-		const exclusiveToInj =
-			norm.length >= 4 &&
-			ranges.some(([start, end]) => normalized.slice(start, end).includes(norm)) &&
-			!cleanText.includes(norm)
-		if (hasDirective || exclusiveToInj) fields.push(label)
+	for (const leaf of leaves) {
+		const rawStr = typeof leaf.raw === 'number' ? String(leaf.raw) : leaf.raw
+		const variants = foldSecurityText(rawStr)
+		const hasDirective = variants.some((variant) =>
+			CORTEX_FOLDED_DIRECTIVE_TOKENS.some((token) => hasWholeTokenMatch(variant, token)),
+		)
+		const exclusiveText =
+			flaggedByPattern &&
+			variants.some(
+				(variant) =>
+					taintedFoldedVariants.some((tainted) => hasWholeTokenMatch(tainted, variant)) &&
+					!cleanFoldedVariants.some((clean) => hasWholeTokenMatch(clean, variant)),
+			)
+		const numericNorm =
+			typeof leaf.raw === 'number'
+				? normalizeNumberToken(rawStr)
+				: CORTEX_NUMERIC_PATTERN.test(rawStr.replaceAll(',', '').trim())
+					? normalizeNumberToken(rawStr)
+					: undefined
+		const exclusiveNumber =
+			flaggedByPattern &&
+			numericNorm !== undefined &&
+			taintedNumbers.has(numericNorm) &&
+			!cleanNumbers.has(numericNorm)
+		if (hasDirective || exclusiveText || exclusiveNumber) {
+			fields.push(leaf.path)
+		}
 	}
-	return { flagged: true, tainted: fields.length > 0, matches, fields }
+	const flagged = flaggedByPattern || fields.length > 0
+	return { flagged, tainted: fields.length > 0, matches, fields }
 }
