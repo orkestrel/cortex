@@ -153,10 +153,10 @@ export const CORTEX_TABULAR_OPERAND_SCHEMA: Readonly<Record<string, unknown>> = 
 			additionalProperties: false,
 			properties: Object.freeze({
 				source: Object.freeze({ const: 'cell' }),
-				table: Object.freeze({ type: 'string' }),
-				row: Object.freeze({ type: 'string' }),
-				col: Object.freeze({ type: 'string' }),
-				quote: Object.freeze({ type: 'string' }),
+				table: Object.freeze({ type: 'string', maxLength: 16 }),
+				row: Object.freeze({ type: 'string', maxLength: 30 }),
+				col: Object.freeze({ type: 'string', maxLength: 16 }),
+				quote: Object.freeze({ type: 'string', maxLength: 22 }),
 			}),
 		}),
 		Object.freeze({
@@ -165,7 +165,7 @@ export const CORTEX_TABULAR_OPERAND_SCHEMA: Readonly<Record<string, unknown>> = 
 			additionalProperties: false,
 			properties: Object.freeze({
 				source: Object.freeze({ const: 'step' }),
-				step: Object.freeze({ type: 'string' }),
+				step: Object.freeze({ type: 'string', maxLength: 16 }),
 			}),
 		}),
 	]),
@@ -201,6 +201,7 @@ export const CORTEX_TABULAR_SCHEMA: Readonly<Record<string, unknown>> = Object.f
 				steps: Object.freeze({
 					type: 'array',
 					minItems: 1,
+					maxItems: 4,
 					items: Object.freeze({
 						anyOf: Object.freeze([
 							Object.freeze({
@@ -208,7 +209,7 @@ export const CORTEX_TABULAR_SCHEMA: Readonly<Record<string, unknown>> = Object.f
 								required: Object.freeze(['id', 'op', 'relation', 'from', 'to']),
 								additionalProperties: false,
 								properties: Object.freeze({
-									id: Object.freeze({ type: 'string' }),
+									id: Object.freeze({ type: 'string', maxLength: 16 }),
 									op: Object.freeze({
 										enum: Object.freeze(['minus', 'percent_change', 'add', 'multiply']),
 									}),
@@ -223,7 +224,7 @@ export const CORTEX_TABULAR_SCHEMA: Readonly<Record<string, unknown>> = Object.f
 								required: Object.freeze(['id', 'op', 'relation', 'numerator', 'denominator']),
 								additionalProperties: false,
 								properties: Object.freeze({
-									id: Object.freeze({ type: 'string' }),
+									id: Object.freeze({ type: 'string', maxLength: 16 }),
 									op: Object.freeze({ const: 'divide' }),
 									relation: Object.freeze({ enum: CORTEX_TABULAR_RELATIONS }),
 									numerator: CORTEX_TABULAR_OPERAND_SCHEMA,
@@ -233,9 +234,9 @@ export const CORTEX_TABULAR_SCHEMA: Readonly<Record<string, unknown>> = Object.f
 						]),
 					}),
 				}),
-				result: Object.freeze({ type: 'string' }),
-				unit: Object.freeze({ type: 'string' }),
-				scale: Object.freeze({ type: 'string' }),
+				result: Object.freeze({ type: 'string', maxLength: 16 }),
+				unit: Object.freeze({ type: 'string', maxLength: 16 }),
+				scale: Object.freeze({ type: 'string', maxLength: 16 }),
 			}),
 		}),
 		Object.freeze({
@@ -245,7 +246,11 @@ export const CORTEX_TABULAR_SCHEMA: Readonly<Record<string, unknown>> = Object.f
 			properties: Object.freeze({
 				status: Object.freeze({ const: 'abstain' }),
 				reason: Object.freeze({ enum: CORTEX_TABULAR_ABSTAIN_REASONS }),
-				evidence: Object.freeze({ type: 'array', items: Object.freeze({ type: 'string' }) }),
+				evidence: Object.freeze({
+					type: 'array',
+					maxItems: 4,
+					items: Object.freeze({ type: 'string', maxLength: 24 }),
+				}),
 			}),
 		}),
 	]),
@@ -257,7 +262,7 @@ export const CORTEX_REASON_CONDITION_SCHEMA: Readonly<Record<string, unknown>> =
 	required: Object.freeze(['field', 'op', 'value']),
 	additionalProperties: false,
 	properties: Object.freeze({
-		field: Object.freeze({ type: 'string' }),
+		field: Object.freeze({ type: 'string', maxLength: 20 }),
 		op: Object.freeze({
 			enum: Object.freeze([
 				'equals',
@@ -274,7 +279,7 @@ export const CORTEX_REASON_CONDITION_SCHEMA: Readonly<Record<string, unknown>> =
 		}),
 		value: Object.freeze({
 			anyOf: Object.freeze([
-				Object.freeze({ type: 'string' }),
+				Object.freeze({ type: 'string', maxLength: 16 }),
 				Object.freeze({ type: 'number' }),
 				Object.freeze({ type: 'boolean' }),
 				Object.freeze({ type: 'null' }),
@@ -289,13 +294,13 @@ export const CORTEX_REASON_FACT_SCHEMA: Readonly<Record<string, unknown>> = Obje
 	required: Object.freeze(['pred', 'terms']),
 	additionalProperties: false,
 	properties: Object.freeze({
-		pred: Object.freeze({ type: 'string' }),
+		pred: Object.freeze({ type: 'string', maxLength: 32 }),
 		terms: Object.freeze({
 			type: 'array',
 			maxItems: 4,
 			items: Object.freeze({
 				anyOf: Object.freeze([
-					Object.freeze({ type: 'string' }),
+					Object.freeze({ type: 'string', maxLength: 30 }),
 					Object.freeze({ type: 'number' }),
 					Object.freeze({ type: 'boolean' }),
 				]),
@@ -308,10 +313,10 @@ export const CORTEX_REASON_FACT_SCHEMA: Readonly<Record<string, unknown>> = Obje
  * Holds the closed per-kind discriminated JSON Schema descriptor for `orkestrel.reason-plan/v1`.
  *
  * @remarks
- * Only `properties.in` remains an open string-value operand map; every structured object sets
- * `additionalProperties: false`. Math steps list `prefixItems` with `ratio_percent` and unary/binary
- * op enums alongside homogeneous `items: { type: 'string' }` so compilers without `prefixItems`
- * still constrain steps to 3- or 4-element string tuples.
+ * Every `properties.in` operand map is bounded by `maxProperties: 6`, `propertyNames: { maxLength: 24 }`,
+ * and value `maxLength: 16`. Math steps list `prefixItems` with `ratio_percent` and unary/binary
+ * op enums alongside homogeneous `items: { type: 'string', maxLength: 26 }` so compilers without
+ * `prefixItems` still constrain steps to 3- or 4-element bounded string tuples.
  */
 /** Lists the six pre-split `orkestrel.reason-plan/v1` branch schemas in `anyOf` order. */
 export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, unknown>>> =
@@ -324,38 +329,41 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 				kind: Object.freeze({ const: 'math' }),
 				in: Object.freeze({
 					type: 'object',
-					additionalProperties: Object.freeze({ type: 'string' }),
+					maxProperties: 6,
+					propertyNames: Object.freeze({ maxLength: 24 }),
+					additionalProperties: Object.freeze({ type: 'string', maxLength: 16 }),
 				}),
 				skip: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
-					maxItems: 8,
+					items: Object.freeze({ type: 'string', maxLength: 16 }),
+					maxItems: 12,
 				}),
 				miss: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
+					items: Object.freeze({ type: 'string', maxLength: 18 }),
 					maxItems: 4,
 				}),
 				steps: Object.freeze({
 					type: 'array',
+					maxItems: 4,
 					items: Object.freeze({
 						anyOf: Object.freeze([
 							Object.freeze({
 								type: 'array',
-								items: Object.freeze({ type: 'string' }),
+								items: Object.freeze({ type: 'string', maxLength: 26 }),
 								prefixItems: Object.freeze([
-									Object.freeze({ type: 'string' }),
+									Object.freeze({ type: 'string', maxLength: 26 }),
 									Object.freeze({ enum: Object.freeze(['round', 'ceil', 'floor', 'abs']) }),
-									Object.freeze({ type: 'string' }),
+									Object.freeze({ type: 'string', maxLength: 26 }),
 								]),
 								minItems: 3,
 								maxItems: 3,
 							}),
 							Object.freeze({
 								type: 'array',
-								items: Object.freeze({ type: 'string' }),
+								items: Object.freeze({ type: 'string', maxLength: 26 }),
 								prefixItems: Object.freeze([
-									Object.freeze({ type: 'string' }),
+									Object.freeze({ type: 'string', maxLength: 26 }),
 									Object.freeze({
 										enum: Object.freeze([
 											'add',
@@ -370,8 +378,8 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 											'power',
 										]),
 									}),
-									Object.freeze({ type: 'string' }),
-									Object.freeze({ type: 'string' }),
+									Object.freeze({ type: 'string', maxLength: 26 }),
+									Object.freeze({ type: 'string', maxLength: 26 }),
 								]),
 								minItems: 4,
 								maxItems: 4,
@@ -379,7 +387,7 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 						]),
 					}),
 				}),
-				out: Object.freeze({ type: 'string' }),
+				out: Object.freeze({ type: 'string', maxLength: 16 }),
 			}),
 		}),
 		Object.freeze({
@@ -390,16 +398,18 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 				kind: Object.freeze({ const: 'quantitative' }),
 				in: Object.freeze({
 					type: 'object',
-					additionalProperties: Object.freeze({ type: 'string' }),
+					maxProperties: 6,
+					propertyNames: Object.freeze({ maxLength: 24 }),
+					additionalProperties: Object.freeze({ type: 'string', maxLength: 16 }),
 				}),
 				skip: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
-					maxItems: 8,
+					items: Object.freeze({ type: 'string', maxLength: 16 }),
+					maxItems: 12,
 				}),
 				miss: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
+					items: Object.freeze({ type: 'string', maxLength: 18 }),
 					maxItems: 4,
 				}),
 				agg: Object.freeze({
@@ -408,19 +418,20 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 				base: Object.freeze({ type: 'number' }),
 				factors: Object.freeze({
 					type: 'array',
+					maxItems: 6,
 					items: Object.freeze({
 						type: 'object',
 						required: Object.freeze(['id', 'from']),
 						additionalProperties: false,
 						properties: Object.freeze({
-							id: Object.freeze({ type: 'string' }),
-							from: Object.freeze({ type: 'string' }),
+							id: Object.freeze({ type: 'string', maxLength: 24 }),
+							from: Object.freeze({ type: 'string', maxLength: 24 }),
 							val: Object.freeze({ type: 'number' }),
 							weight: Object.freeze({ type: 'number' }),
 						}),
 					}),
 				}),
-				out: Object.freeze({ type: 'string' }),
+				out: Object.freeze({ type: 'string', maxLength: 16 }),
 			}),
 		}),
 		Object.freeze({
@@ -431,32 +442,68 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 				kind: Object.freeze({ const: 'logical' }),
 				in: Object.freeze({
 					type: 'object',
-					additionalProperties: Object.freeze({ type: 'string' }),
+					maxProperties: 6,
+					propertyNames: Object.freeze({ maxLength: 24 }),
+					additionalProperties: Object.freeze({ type: 'string', maxLength: 16 }),
 				}),
 				skip: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
-					maxItems: 8,
+					items: Object.freeze({ type: 'string', maxLength: 16 }),
+					maxItems: 12,
 				}),
 				miss: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
+					items: Object.freeze({ type: 'string', maxLength: 18 }),
 					maxItems: 4,
 				}),
 				rules: Object.freeze({
 					type: 'array',
+					maxItems: 4,
 					items: Object.freeze({
 						type: 'object',
 						required: Object.freeze(['id', 'when', 'then']),
 						additionalProperties: false,
 						properties: Object.freeze({
-							id: Object.freeze({ type: 'string' }),
-							when: Object.freeze({ type: 'array', items: CORTEX_REASON_CONDITION_SCHEMA }),
+							id: Object.freeze({ type: 'string', maxLength: 24 }),
+							when: Object.freeze({
+								type: 'array',
+								maxItems: 4,
+								items: Object.freeze({
+									type: 'object',
+									required: Object.freeze(['field', 'op', 'value']),
+									additionalProperties: false,
+									properties: Object.freeze({
+										field: Object.freeze({ type: 'string', maxLength: 16 }),
+										op: Object.freeze({
+											enum: Object.freeze([
+												'equals',
+												'not',
+												'above',
+												'below',
+												'from',
+												'to',
+												'any',
+												'none',
+												'between',
+												'outside',
+											]),
+										}),
+										value: Object.freeze({
+											anyOf: Object.freeze([
+												Object.freeze({ type: 'string', maxLength: 16 }),
+												Object.freeze({ type: 'number' }),
+												Object.freeze({ type: 'boolean' }),
+												Object.freeze({ type: 'null' }),
+											]),
+										}),
+									}),
+								}),
+							}),
 							then: CORTEX_REASON_CONDITION_SCHEMA,
 						}),
 					}),
 				}),
-				out: Object.freeze({ type: 'string' }),
+				out: Object.freeze({ type: 'string', maxLength: 16 }),
 			}),
 		}),
 		Object.freeze({
@@ -467,36 +514,44 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 				kind: Object.freeze({ const: 'deductive' }),
 				in: Object.freeze({
 					type: 'object',
-					additionalProperties: Object.freeze({ type: 'string' }),
+					maxProperties: 6,
+					propertyNames: Object.freeze({ maxLength: 24 }),
+					additionalProperties: Object.freeze({ type: 'string', maxLength: 16 }),
 				}),
 				skip: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
-					maxItems: 8,
+					items: Object.freeze({ type: 'string', maxLength: 16 }),
+					maxItems: 12,
 				}),
 				miss: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
+					items: Object.freeze({ type: 'string', maxLength: 18 }),
 					maxItems: 4,
 				}),
 				facts: Object.freeze({
 					type: 'array',
+					maxItems: 4,
 					items: CORTEX_REASON_FACT_SCHEMA,
 				}),
 				deductions: Object.freeze({
 					type: 'array',
+					maxItems: 4,
 					items: Object.freeze({
 						type: 'object',
 						required: Object.freeze(['id', 'premises', 'conclusion']),
 						additionalProperties: false,
 						properties: Object.freeze({
-							id: Object.freeze({ type: 'string' }),
-							premises: Object.freeze({ type: 'array', items: CORTEX_REASON_FACT_SCHEMA }),
+							id: Object.freeze({ type: 'string', maxLength: 20 }),
+							premises: Object.freeze({
+								type: 'array',
+								maxItems: 4,
+								items: CORTEX_REASON_FACT_SCHEMA,
+							}),
 							conclusion: CORTEX_REASON_FACT_SCHEMA,
 						}),
 					}),
 				}),
-				out: Object.freeze({ type: 'string' }),
+				out: Object.freeze({ type: 'string', maxLength: 16 }),
 			}),
 		}),
 		Object.freeze({
@@ -507,20 +562,22 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 				kind: Object.freeze({ const: 'apply' }),
 				in: Object.freeze({
 					type: 'object',
-					additionalProperties: Object.freeze({ type: 'string' }),
+					maxProperties: 6,
+					propertyNames: Object.freeze({ maxLength: 24 }),
+					additionalProperties: Object.freeze({ type: 'string', maxLength: 16 }),
 				}),
 				skip: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
-					maxItems: 8,
+					items: Object.freeze({ type: 'string', maxLength: 16 }),
+					maxItems: 12,
 				}),
 				miss: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
+					items: Object.freeze({ type: 'string', maxLength: 18 }),
 					maxItems: 4,
 				}),
-				defId: Object.freeze({ type: 'string' }),
-				out: Object.freeze({ type: 'string' }),
+				defId: Object.freeze({ type: 'string', maxLength: 40 }),
+				out: Object.freeze({ type: 'string', maxLength: 16 }),
 			}),
 		}),
 		Object.freeze({
@@ -531,19 +588,21 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 				kind: Object.freeze({ const: 'clarify' }),
 				in: Object.freeze({
 					type: 'object',
-					additionalProperties: Object.freeze({ type: 'string' }),
+					maxProperties: 6,
+					propertyNames: Object.freeze({ maxLength: 24 }),
+					additionalProperties: Object.freeze({ type: 'string', maxLength: 16 }),
 				}),
 				skip: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
-					maxItems: 8,
+					items: Object.freeze({ type: 'string', maxLength: 16 }),
+					maxItems: 12,
 				}),
 				miss: Object.freeze({
 					type: 'array',
-					items: Object.freeze({ type: 'string' }),
+					items: Object.freeze({ type: 'string', maxLength: 18 }),
 					maxItems: 4,
 				}),
-				question: Object.freeze({ type: 'string' }),
+				question: Object.freeze({ type: 'string', maxLength: 92 }),
 			}),
 		}),
 	])
@@ -576,6 +635,7 @@ export const CORTEX_CLAIM_SCHEMA: Readonly<Record<string, unknown>> = Object.fre
 				task: Object.freeze({ enum: Object.freeze(['ground', 'limit', 'revise', 'extract']) }),
 				claims: Object.freeze({
 					type: 'array',
+					maxItems: 4,
 					items: Object.freeze({
 						type: 'object',
 						required: Object.freeze([
@@ -591,15 +651,15 @@ export const CORTEX_CLAIM_SCHEMA: Readonly<Record<string, unknown>> = Object.fre
 						]),
 						additionalProperties: false,
 						properties: Object.freeze({
-							id: Object.freeze({ type: 'string' }),
+							id: Object.freeze({ type: 'string', maxLength: 16 }),
 							role: Object.freeze({
 								enum: Object.freeze(['claim', 'limit', 'reading', 'prior', 'update']),
 							}),
-							entity: Object.freeze({ type: 'string' }),
-							attr: Object.freeze({ type: 'string' }),
-							value: Object.freeze({ type: 'string' }),
-							unit: Object.freeze({ type: 'string' }),
-							quote: Object.freeze({ type: 'string' }),
+							entity: Object.freeze({ type: 'string', maxLength: 52 }),
+							attr: Object.freeze({ type: 'string', maxLength: 22 }),
+							value: Object.freeze({ type: 'string', maxLength: 16 }),
+							unit: Object.freeze({ type: 'string', maxLength: 22 }),
+							quote: Object.freeze({ type: 'string', maxLength: 72 }),
 							op: Object.freeze({
 								enum: Object.freeze([
 									'add',
@@ -612,14 +672,18 @@ export const CORTEX_CLAIM_SCHEMA: Readonly<Record<string, unknown>> = Object.fre
 							}),
 							ref: Object.freeze({
 								anyOf: Object.freeze([
-									Object.freeze({ type: 'string' }),
+									Object.freeze({ type: 'string', maxLength: 16 }),
 									Object.freeze({ type: 'null' }),
 								]),
 							}),
 						}),
 					}),
 				}),
-				miss: Object.freeze({ type: 'array', items: Object.freeze({ type: 'string' }) }),
+				miss: Object.freeze({
+					type: 'array',
+					maxItems: 4,
+					items: Object.freeze({ type: 'string', maxLength: 24 }),
+				}),
 			}),
 		}),
 		Object.freeze({
@@ -629,7 +693,11 @@ export const CORTEX_CLAIM_SCHEMA: Readonly<Record<string, unknown>> = Object.fre
 			properties: Object.freeze({
 				status: Object.freeze({ enum: Object.freeze(['abstain']) }),
 				reason: Object.freeze({ enum: Object.freeze(['missing_claim', 'ambiguous']) }),
-				evidence: Object.freeze({ type: 'array', items: Object.freeze({ type: 'string' }) }),
+				evidence: Object.freeze({
+					type: 'array',
+					maxItems: 4,
+					items: Object.freeze({ type: 'string', maxLength: 24 }),
+				}),
 			}),
 		}),
 	]),
@@ -651,10 +719,10 @@ export const CORTEX_TURN_SCHEMA: Readonly<Record<string, unknown>> = Object.free
 							required: Object.freeze(['total', 'used', 'need', 'unit']),
 							additionalProperties: false,
 							properties: Object.freeze({
-								total: Object.freeze({ type: 'string' }),
-								used: Object.freeze({ type: 'string' }),
-								need: Object.freeze({ type: 'string' }),
-								unit: Object.freeze({ type: 'string' }),
+								total: Object.freeze({ type: 'string', maxLength: 16 }),
+								used: Object.freeze({ type: 'string', maxLength: 16 }),
+								need: Object.freeze({ type: 'string', maxLength: 16 }),
+								unit: Object.freeze({ type: 'string', maxLength: 16 }),
 							}),
 						}),
 					]),
@@ -689,10 +757,10 @@ export const CORTEX_TURN_SCHEMA: Readonly<Record<string, unknown>> = Object.free
 							required: Object.freeze(['total', 'used', 'need', 'unit']),
 							additionalProperties: false,
 							properties: Object.freeze({
-								total: Object.freeze({ type: 'string' }),
-								used: Object.freeze({ type: 'string' }),
-								need: Object.freeze({ type: 'string' }),
-								unit: Object.freeze({ type: 'string' }),
+								total: Object.freeze({ type: 'string', maxLength: 16 }),
+								used: Object.freeze({ type: 'string', maxLength: 16 }),
+								need: Object.freeze({ type: 'string', maxLength: 16 }),
+								unit: Object.freeze({ type: 'string', maxLength: 16 }),
 							}),
 						}),
 					]),
@@ -708,7 +776,7 @@ export const CORTEX_TURN_SCHEMA: Readonly<Record<string, unknown>> = Object.free
 						'hold',
 					]),
 				}),
-				target: Object.freeze({ type: 'string', minLength: 1 }),
+				target: Object.freeze({ type: 'string', minLength: 1, maxLength: 34 }),
 				why: Object.freeze({
 					enum: Object.freeze([
 						'prose',
@@ -932,13 +1000,19 @@ export const CORTEX_MODULE_VALUE_SCHEMA: Readonly<Record<string, unknown>> = Obj
 	]),
 })
 
+/** Matches safe emitted module filenames admitted by `orkestrel.module-plan/v1`. */
+export const CORTEX_MODULE_NAME_PATTERN: RegExp = /^[A-Za-z0-9_-]+$/u
+
+/** Matches safe exported function and parameter identifiers admitted by `orkestrel.module-plan/v1`. */
+export const CORTEX_MODULE_IDENT_PATTERN: RegExp = /^[A-Za-z_$][A-Za-z0-9_$]*$/u
+
 /** Holds the closed JSON Schema descriptor for `orkestrel.module-plan/v1` (canonical `s1..s12`, 4-branch arity `anyOf`, exact key order `id, op, value, left, right, cond`). */
 export const CORTEX_MODULE_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
 	type: 'object',
 	required: Object.freeze(['module', 'exports']),
 	additionalProperties: false,
 	properties: Object.freeze({
-		module: Object.freeze({ type: 'string' }),
+		module: Object.freeze({ type: 'string', maxLength: 38 }),
 		exports: Object.freeze({
 			type: 'array',
 			minItems: 1,
@@ -948,15 +1022,16 @@ export const CORTEX_MODULE_SCHEMA: Readonly<Record<string, unknown>> = Object.fr
 				required: Object.freeze(['name', 'params', 'result', 'steps', 'out']),
 				additionalProperties: false,
 				properties: Object.freeze({
-					name: Object.freeze({ type: 'string' }),
+					name: Object.freeze({ type: 'string', maxLength: 36 }),
 					params: Object.freeze({
 						type: 'array',
+						maxItems: 6,
 						items: Object.freeze({
 							type: 'object',
 							required: Object.freeze(['name', 'form']),
 							additionalProperties: false,
 							properties: Object.freeze({
-								name: Object.freeze({ type: 'string' }),
+								name: Object.freeze({ type: 'string', maxLength: 16 }),
 								form: Object.freeze({ enum: CORTEX_MODULE_FORMS }),
 							}),
 						}),

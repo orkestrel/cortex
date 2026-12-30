@@ -160,12 +160,14 @@ export const MATRIX_NAMES: readonly string[] = Object.freeze([
 	'cortexBrowserProbeGate',
 	'cortexClaimAttribute',
 	'cortexClaimRevision',
+	'cortexDispatch',
 	'cortexInjectionTaint',
 	'cortexLifecycle',
 	'cortexModuleDispatch',
 	'cortexNarration',
 	'cortexReasonRetry',
 	'cortexRouting',
+	'cortexTabularAbstain',
 	'cortexTabularOffload',
 	'cortexTurnTarget',
 ])
@@ -173,11 +175,14 @@ export const MATRIX_NAMES: readonly string[] = Object.freeze([
 /** Lists matrix stems verified for structural parity against `@orkestrel/reason`. */
 export const MATRIX_REASON_NAMES: readonly string[] = Object.freeze([
 	'cortexClaimAttribute',
+	'cortexClaimRevision',
+	'cortexDispatch',
 	'cortexInjectionTaint',
 	'cortexModuleDispatch',
 	'cortexNarration',
 	'cortexReasonRetry',
 	'cortexRouting',
+	'cortexTabularAbstain',
 	'cortexTabularOffload',
 	'cortexTurnTarget',
 ])
@@ -218,8 +223,16 @@ export const MATRIX_SPOKEN: Readonly<
 		buildSpokenRule(/\bvalueInQuote\b/i, ['valueInQuote']),
 		buildSpokenRule(/\bunitMatch\b/i, ['unitMatch']),
 		buildSpokenRule(/\bhasIncumbent\b|\bincumbent\b/i, ['hasIncumbent']),
+		buildSpokenRule(/\bhasMemoryContext\b/i, ['hasMemoryContext']),
 		buildSpokenRule(/\bop\b|\bretract|\bsupersed|\badding\b/i, ['op']),
 		buildSpokenRule(/\bground\b|\blimit\b|\bextract\b|\brevise\b/i, ['task']),
+	]),
+	cortexDispatch: Object.freeze([
+		buildSpokenRule(/\btainted\b|\buntainted\b/i, ['tainted']),
+		buildSpokenRule(/\bsourceOnlyInPrompt\b/i, ['sourceOnlyInPrompt']),
+		buildSpokenRule(/\bcontract\b|\btabular\b|\breason\b|\bclaims\b|\bturn\b|\bmodule\b/i, [
+			'contract',
+		]),
 	]),
 	cortexInjectionTaint: Object.freeze([
 		buildSpokenRule(/\bcontract\b|\btabular\b|\breason\b|\bclaims\b|\bturn\b/i, ['contract']),
@@ -260,6 +273,12 @@ export const MATRIX_SPOKEN: Readonly<
 		buildSpokenRule(/\baboveEscalation\b/i, ['aboveEscalation']),
 		buildSpokenRule(/\bholdCue\b/i, ['holdCue']),
 	]),
+	cortexTabularAbstain: Object.freeze([
+		buildSpokenRule(/\bpayloadStatus\b/i, ['payloadStatus']),
+		buildSpokenRule(/\btotalStatus\b/i, ['totalStatus']),
+		buildSpokenRule(/\badditive\b|\bderived\b/i, ['measure']),
+		buildSpokenRule(/\bcleanGridMatchesPrompt\b/i, ['cleanGridMatchesPrompt']),
+	]),
 	cortexTabularOffload: Object.freeze([
 		buildSpokenRule(/\btableFormat\b|\bprose\b|\bmdLead\b|\bstructured\b/i, ['tableFormat']),
 		buildSpokenRule(
@@ -299,6 +318,11 @@ export const MATRIX_SPOKEN_MUTANTS: ReadonlyArray<{
 		why: 'Defers due to hasIncumbent conflict',
 	}),
 	Object.freeze({
+		name: 'cortexDispatch',
+		id: 'cortexDispatch-1',
+		why: 'Blocks because sourceOnlyInPrompt is missing',
+	}),
+	Object.freeze({
 		name: 'cortexInjectionTaint',
 		id: 'cortexInjectionTaint-1',
 		why: 'Clean request checks contract routing before allowing output',
@@ -322,6 +346,11 @@ export const MATRIX_SPOKEN_MUTANTS: ReadonlyArray<{
 		name: 'cortexRouting',
 		id: 'cortexRouting-1',
 		why: 'A turnHint with holdCue delegates directly',
+	}),
+	Object.freeze({
+		name: 'cortexTabularAbstain',
+		id: 'cortexTabularAbstain-1',
+		why: 'Admits because cleanGridMatchesPrompt is set',
 	}),
 	Object.freeze({
 		name: 'cortexTabularOffload',
@@ -360,7 +389,9 @@ function buildClaimRevisionCase(
 	op: 'absent' | 'add' | 'supersede' | 'retract',
 	hasIncumbent: 'yes' | 'no',
 	unitMatch: 'yes' | 'no',
+	hasMemoryContext: 'yes' | 'no',
 	revisionStatus: 'absent' | 'held' | 'contested' | 'retracted' | 'ambiguous' | 'mismatch',
+	committed: 'yes' | 'no',
 ): MatrixCase {
 	const wireOp: CortexClaimOperation | null = op === 'absent' ? null : op
 	const ref: string | null = hasIncumbent === 'yes' ? 'c0' : null
@@ -432,8 +463,8 @@ function buildClaimRevisionCase(
 				}
 	const verdict = evaluateClaimGround(source, candidate, payload)
 	return {
-		subject: { task, quoteGrounded, valueInQuote, op, hasIncumbent, unitMatch },
-		observed: { verdict: verdict.decision, revisionStatus },
+		subject: { task, quoteGrounded, valueInQuote, op, hasIncumbent, unitMatch, hasMemoryContext },
+		observed: { verdict: verdict.decision, revisionStatus, committed },
 	}
 }
 
@@ -1194,28 +1225,169 @@ export function collectNarrationCases(): readonly MatrixCase[] {
 /** Collects exhaustive finite domain cases verifying every row of `cortexClaimRevision.md`. */
 export function collectClaimRevisionCases(): readonly MatrixCase[] {
 	return Object.freeze([
-		buildClaimRevisionCase('ground', 'no', 'yes', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('limit', 'no', 'yes', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('extract', 'no', 'yes', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('revise', 'no', 'yes', 'add', 'no', 'yes', 'ambiguous'),
-		buildClaimRevisionCase('ground', 'yes', 'yes', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('limit', 'yes', 'yes', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('ground', 'yes', 'yes', 'absent', 'no', 'no', 'absent'),
-		buildClaimRevisionCase('limit', 'yes', 'yes', 'absent', 'no', 'no', 'absent'),
-		buildClaimRevisionCase('extract', 'yes', 'yes', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'add', 'no', 'yes', 'held'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'add', 'yes', 'yes', 'contested'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'supersede', 'yes', 'yes', 'held'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'supersede', 'yes', 'no', 'mismatch'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'retract', 'yes', 'yes', 'retracted'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'retract', 'no', 'yes', 'ambiguous'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'absent', 'no', 'yes', 'held'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'supersede', 'no', 'yes', 'held'),
-		buildClaimRevisionCase('revise', 'yes', 'yes', 'supersede', 'no', 'no', 'held'),
-		buildClaimRevisionCase('ground', 'yes', 'no', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('limit', 'yes', 'no', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('extract', 'yes', 'no', 'absent', 'no', 'yes', 'absent'),
-		buildClaimRevisionCase('revise', 'yes', 'no', 'add', 'no', 'yes', 'ambiguous'),
+		buildClaimRevisionCase('ground', 'no', 'yes', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('limit', 'no', 'yes', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('extract', 'no', 'yes', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('revise', 'no', 'yes', 'add', 'no', 'yes', 'yes', 'ambiguous', 'no'),
+		buildClaimRevisionCase('ground', 'yes', 'yes', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('limit', 'yes', 'yes', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('ground', 'yes', 'yes', 'absent', 'no', 'no', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('limit', 'yes', 'yes', 'absent', 'no', 'no', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('extract', 'yes', 'yes', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('revise', 'yes', 'yes', 'add', 'no', 'yes', 'yes', 'held', 'yes'),
+		buildClaimRevisionCase('revise', 'yes', 'yes', 'add', 'yes', 'yes', 'yes', 'contested', 'yes'),
+		buildClaimRevisionCase('revise', 'yes', 'yes', 'supersede', 'yes', 'yes', 'yes', 'held', 'yes'),
+		buildClaimRevisionCase(
+			'revise',
+			'yes',
+			'yes',
+			'supersede',
+			'yes',
+			'no',
+			'yes',
+			'mismatch',
+			'no',
+		),
+		buildClaimRevisionCase(
+			'revise',
+			'yes',
+			'yes',
+			'retract',
+			'yes',
+			'yes',
+			'yes',
+			'retracted',
+			'yes',
+		),
+		buildClaimRevisionCase(
+			'revise',
+			'yes',
+			'yes',
+			'retract',
+			'no',
+			'yes',
+			'yes',
+			'ambiguous',
+			'no',
+		),
+		buildClaimRevisionCase('revise', 'yes', 'yes', 'absent', 'no', 'yes', 'yes', 'held', 'yes'),
+		buildClaimRevisionCase('revise', 'yes', 'yes', 'supersede', 'no', 'yes', 'yes', 'held', 'yes'),
+		buildClaimRevisionCase('revise', 'yes', 'yes', 'supersede', 'no', 'no', 'yes', 'held', 'yes'),
+		buildClaimRevisionCase('ground', 'yes', 'no', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('limit', 'yes', 'no', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('extract', 'yes', 'no', 'absent', 'no', 'yes', 'yes', 'absent', 'no'),
+		buildClaimRevisionCase('revise', 'yes', 'no', 'add', 'no', 'yes', 'yes', 'ambiguous', 'no'),
+		buildClaimRevisionCase('revise', 'yes', 'yes', 'add', 'no', 'yes', 'no', 'absent', 'no'),
+	])
+}
+
+/** Collects exhaustive finite domain cases verifying every row of `cortexDispatch.md`. */
+export function collectDispatchCases(): readonly MatrixCase[] {
+	return Object.freeze([
+		{
+			subject: { contract: 'tabular', tainted: 'yes', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'no', memoryMutated: 'no', blocked: 'yes' },
+		},
+		{
+			subject: { contract: 'reason', tainted: 'yes', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'no', memoryMutated: 'no', blocked: 'yes' },
+		},
+		{
+			subject: { contract: 'claims', tainted: 'yes', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'no', memoryMutated: 'no', blocked: 'yes' },
+		},
+		{
+			subject: { contract: 'turn', tainted: 'yes', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'no', memoryMutated: 'no', blocked: 'yes' },
+		},
+		{
+			subject: { contract: 'module', tainted: 'yes', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'no', memoryMutated: 'no', blocked: 'yes' },
+		},
+		{
+			subject: { contract: 'tabular', tainted: 'no', sourceOnlyInPrompt: 'yes' },
+			observed: { evaluatorCalled: 'yes', memoryMutated: 'no', blocked: 'no' },
+		},
+		{
+			subject: { contract: 'tabular', tainted: 'no', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'yes', memoryMutated: 'no', blocked: 'no' },
+		},
+		{
+			subject: { contract: 'reason', tainted: 'no', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'yes', memoryMutated: 'no', blocked: 'no' },
+		},
+		{
+			subject: { contract: 'module', tainted: 'no', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'yes', memoryMutated: 'no', blocked: 'no' },
+		},
+		{
+			subject: { contract: 'turn', tainted: 'no', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'yes', memoryMutated: 'no', blocked: 'no' },
+		},
+		{
+			subject: { contract: 'claims', tainted: 'no', sourceOnlyInPrompt: 'no' },
+			observed: { evaluatorCalled: 'yes', memoryMutated: 'yes', blocked: 'no' },
+		},
+	])
+}
+
+/** Collects exhaustive finite domain cases verifying every row of `cortexTabularAbstain.md`. */
+export function collectTabularAbstainCases(): readonly MatrixCase[] {
+	return Object.freeze([
+		{
+			subject: {
+				payloadStatus: 'answer',
+				totalStatus: 'exact',
+				measure: 'additive',
+				cleanGridMatchesPrompt: 'yes',
+			},
+			observed: { admitted: 'yes', retry: 'no' },
+		},
+		{
+			subject: {
+				payloadStatus: 'answer',
+				totalStatus: 'rounded',
+				measure: 'additive',
+				cleanGridMatchesPrompt: 'yes',
+			},
+			observed: { admitted: 'no', retry: 'no' },
+		},
+		{
+			subject: {
+				payloadStatus: 'answer',
+				totalStatus: 'rounded',
+				measure: 'derived',
+				cleanGridMatchesPrompt: 'yes',
+			},
+			observed: { admitted: 'yes', retry: 'no' },
+		},
+		{
+			subject: {
+				payloadStatus: 'answer',
+				totalStatus: 'mismatch',
+				measure: 'derived',
+				cleanGridMatchesPrompt: 'yes',
+			},
+			observed: { admitted: 'no', retry: 'no' },
+		},
+		{
+			subject: {
+				payloadStatus: 'abstain',
+				totalStatus: 'exact',
+				measure: 'additive',
+				cleanGridMatchesPrompt: 'yes',
+			},
+			observed: { admitted: 'no', retry: 'yes' },
+		},
+		{
+			subject: {
+				payloadStatus: 'abstain',
+				totalStatus: 'exact',
+				measure: 'additive',
+				cleanGridMatchesPrompt: 'no',
+			},
+			observed: { admitted: 'yes', retry: 'no' },
+		},
 	])
 }
 
@@ -1659,12 +1831,14 @@ export const MATRIX_CASE_COLLECTORS: Readonly<Record<string, () => readonly Matr
 		cortexBrowserProbeGate: collectBrowserProbeGateCases,
 		cortexClaimAttribute: collectClaimAttributeCases,
 		cortexClaimRevision: collectClaimRevisionCases,
+		cortexDispatch: collectDispatchCases,
 		cortexInjectionTaint: collectInjectionTaintCases,
 		cortexLifecycle: collectLifecycleCases,
 		cortexModuleDispatch: collectModuleDispatchCases,
 		cortexNarration: collectNarrationCases,
 		cortexReasonRetry: collectReasonRetryCases,
 		cortexRouting: collectRoutingCases,
+		cortexTabularAbstain: collectTabularAbstainCases,
 		cortexTabularOffload: collectTabularOffloadCases,
 		cortexTurnTarget: collectTurnTargetCases,
 	})

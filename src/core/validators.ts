@@ -24,6 +24,8 @@ import {
 	CORTEX_LIMIT_OPS,
 	CORTEX_MODES,
 	CORTEX_MODULE_FORMS,
+	CORTEX_MODULE_IDENT_PATTERN,
+	CORTEX_MODULE_NAME_PATTERN,
 	CORTEX_MODULE_OPS,
 	CORTEX_MODULE_STEP_IDS,
 	CORTEX_NARRATE_MODES,
@@ -151,7 +153,6 @@ export function isCortexTabularCell(value: unknown): value is CortexTabularCell 
 				'source',
 				'step',
 				'table',
-				'cell',
 				'row',
 				'col',
 				'quote',
@@ -175,22 +176,12 @@ export function isCortexTabularCell(value: unknown): value is CortexTabularCell 
 		]) {
 			if (value[key] !== undefined && !isString(value[key])) return false
 		}
-		const coordinate = value['cell']
-		if (coordinate !== undefined) {
-			if (!isRecord(coordinate) || !hasOnlyAllowedKeys(coordinate, ['table', 'row', 'column'])) {
-				return false
-			}
-			for (const key of ['table', 'row', 'column']) {
-				if (coordinate[key] !== undefined && !isString(coordinate[key])) return false
-			}
-		}
 		if (value['source'] === 'step') {
 			return isNonEmptyString(value['step'])
 		}
 		return (
 			value['quote'] !== undefined ||
 			value['source'] !== undefined ||
-			value['cell'] !== undefined ||
 			(value['row'] !== undefined && value['col'] !== undefined)
 		)
 	})
@@ -605,6 +596,7 @@ export function isCortexModuleParam(value: unknown): value is CortexModuleParam 
 			hasOnlyAllowedKeys(value, ['name', 'form']) &&
 			!hasForbiddenKey(value) &&
 			isNonEmptyString(value['name']) &&
+			CORTEX_MODULE_IDENT_PATTERN.test(value['name']) &&
 			isCortexModuleForm(value['form']),
 	)
 	return result.success && result.value
@@ -646,7 +638,13 @@ export function isCortexModuleExport(value: unknown): value is CortexModuleExpor
 		if (!isRecord(value)) return false
 		if (!hasOnlyAllowedKeys(value, ['name', 'params', 'result', 'steps', 'out'])) return false
 		if (hasForbiddenKey(value)) return false
-		if (!isNonEmptyString(value['name']) || !isCortexModuleForm(value['result'])) return false
+		if (
+			!isNonEmptyString(value['name']) ||
+			!CORTEX_MODULE_IDENT_PATTERN.test(value['name']) ||
+			!isCortexModuleForm(value['result'])
+		) {
+			return false
+		}
 		if (!isNonEmptyString(value['out'])) return false
 		if (!isArray(value['params']) || !value['params'].every(isCortexModuleParam)) return false
 		if (
@@ -673,7 +671,9 @@ export function isCortexModulePayload(value: unknown): value is CortexModulePayl
 		if (!isRecord(value)) return false
 		if (!hasOnlyAllowedKeys(value, ['module', 'exports'])) return false
 		if (hasForbiddenKey(value)) return false
-		if (!isNonEmptyString(value['module'])) return false
+		if (!isNonEmptyString(value['module']) || !CORTEX_MODULE_NAME_PATTERN.test(value['module'])) {
+			return false
+		}
 		if (
 			!isArray(value['exports']) ||
 			value['exports'].length === 0 ||

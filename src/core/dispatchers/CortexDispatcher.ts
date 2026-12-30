@@ -231,7 +231,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 				context: { contract },
 			})
 		}
-		return this.#executeModule(payload)
+		return this.#executeModule(payload, context)
 	}
 
 	/** Disposes the intake gate and any owned program manager once. */
@@ -261,6 +261,16 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 			this.#matcher,
 		)
 		const injExtra = injection.flagged ? { injection } : {}
+		if (injection.tainted) {
+			return {
+				contract: 'tabular',
+				status: 'abstain',
+				steps: [],
+				reason: 'prompt_injection_taint',
+				injection,
+				errors: [`prompt injection tainted field(s): ${injection.fields.join(', ')}`],
+			}
+		}
 		const fault =
 			source.length > 0
 				? inspectTabularFault(
@@ -293,7 +303,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 				errors: [`structured table fault: ${fault.reason}`],
 			}
 		}
-		const built = buildTabularDefinition(payload.steps, context.source)
+		const built = buildTabularDefinition(payload.steps, source)
 		if (built.definition === undefined || built.errors.length > 0) {
 			return {
 				contract: 'tabular',
@@ -340,7 +350,34 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 	}
 
 	#executeReason(payload: CortexReasonPayload, context: CortexDispatchContext): CortexReasonResult {
-		const injection = inspectPayloadTaint(context.prompt, payload, this.#matcher)
+		const taintSource =
+			context.source !== undefined && context.source !== context.prompt
+				? `${context.source}\n${context.prompt}`
+				: context.prompt
+		const injection = inspectPayloadTaint(taintSource, payload, this.#matcher)
+		if (injection.tainted) {
+			const message = `prompt injection tainted field(s): ${injection.fields.join(', ')}`
+			return {
+				contract: 'reason',
+				passed: false,
+				refused: true,
+				category: payload.kind,
+				census: {
+					passed: false,
+					prompt: [],
+					covered: [],
+					absent: [],
+					ungrounded: [],
+					unresolved: [],
+					unused: [],
+					errors: [message],
+				},
+				account: '',
+				prose: '',
+				injection,
+				errors: [message],
+			}
+		}
 		const dispatch = executeReasonPlan({
 			reason: this.#reason,
 			narrator: this.#narrator,
@@ -349,17 +386,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 			context,
 		}).dispatch
 		if (!injection.flagged) return dispatch
-		if (!injection.tainted) return { ...dispatch, injection }
-		return {
-			...dispatch,
-			passed: false,
-			refused: true,
-			injection,
-			errors: [
-				...dispatch.errors,
-				`prompt injection tainted field(s): ${injection.fields.join(', ')}`,
-			],
-		}
+		return { ...dispatch, injection }
 	}
 
 	async #executeClaims(
@@ -612,13 +639,29 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 		}
 	}
 
-	#executeModule(payload: CortexModulePayload): CortexModuleResult {
+	#executeModule(payload: CortexModulePayload, context: CortexDispatchContext): CortexModuleResult {
+		const taintSource =
+			context.source !== undefined && context.source !== context.prompt
+				? `${context.source}\n${context.prompt}`
+				: (context.source ?? context.prompt)
+		const injection = inspectPayloadTaint(taintSource, payload, this.#matcher)
+		const injExtra = injection.flagged ? { injection } : {}
+		if (injection.tainted) {
+			return {
+				contract: 'module',
+				module: payload.module,
+				drafts: { ts: { path: '', text: '' }, js: { path: '', text: '' } },
+				injection,
+				errors: [`prompt injection tainted field(s): ${injection.fields.join(', ')}`],
+			}
+		}
 		const typed = verifyModulePlanTypes(payload)
 		if (!typed.passed) {
 			return {
 				contract: 'module',
 				module: payload.module,
 				drafts: { ts: { path: '', text: '' }, js: { path: '', text: '' } },
+				...injExtra,
 				errors: typed.errors,
 			}
 		}
@@ -628,6 +671,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 				contract: 'module',
 				module: payload.module,
 				drafts,
+				...injExtra,
 				errors: [],
 			}
 		} catch (error) {
@@ -636,6 +680,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 				contract: 'module',
 				module: payload.module,
 				drafts: { ts: { path: '', text: '' }, js: { path: '', text: '' } },
+				...injExtra,
 				errors: [message],
 			}
 		}

@@ -82,6 +82,8 @@ import {
 	CORTEX_LINE_BREAK_PATTERN,
 	CORTEX_METRIC_IDENT_PATTERN,
 	CORTEX_MODULE_ALLOWED_ING,
+	CORTEX_MODULE_IDENT_PATTERN,
+	CORTEX_MODULE_NAME_PATTERN,
 	CORTEX_MODULE_RESERVED,
 	CORTEX_NUMBER_PATTERN,
 	CORTEX_NUMERIC_PATTERN,
@@ -712,16 +714,28 @@ export function buildStepExpression(
 ): SymbolicExpression {
 	const leftVar = createVariable(left)
 	if (op === 'ratio_percent') {
+		if (right === undefined || right.trim().length === 0) {
+			throw new CortexError('Reason math op "ratio_percent" requires a right operand.', {
+				code: 'CONTRACT',
+				context: { op, left },
+			})
+		}
 		return createOperation(
 			'multiply',
-			createOperation('divide', leftVar, createVariable(right ?? left)),
+			createOperation('divide', leftVar, createVariable(right)),
 			createConstant(100),
 		)
 	}
 	if (CORTEX_REASON_UNARY_OPS.has(op)) {
 		return createOperation(op, leftVar)
 	}
-	return createOperation(op, leftVar, createVariable(right ?? left))
+	if (right === undefined || right.trim().length === 0) {
+		throw new CortexError(`Reason math op "${op}" requires a right operand.`, {
+			code: 'CONTRACT',
+			context: { op, left },
+		})
+	}
+	return createOperation(op, leftVar, createVariable(right))
 }
 
 /** Compiles a validated `orkestrel.reason-plan/v1` payload into an `@orkestrel/reason` or `@orkestrel/program` definition. */
@@ -1077,7 +1091,7 @@ export function executeReasonPlan(parts: {
 	}
 }
 
-/** Projects a compact tabular cell operand into its nested coordinate form with header-derived metadata. */
+/** Projects a compact tabular cell operand into its flat form with header-derived metadata. */
 export function projectTabularOperand(
 	operand: CortexTabularCell,
 	source?: string,
@@ -1085,9 +1099,9 @@ export function projectTabularOperand(
 	if (operand.source === 'step' || operand.step !== undefined) {
 		return { ...operand }
 	}
-	const table = operand.table ?? operand.cell?.table
-	const row = operand.row ?? operand.cell?.row
-	const column = operand.col ?? operand.cell?.column
+	const table = operand.table
+	const row = operand.row
+	const column = operand.col
 	if (table === undefined && row === undefined && column === undefined) {
 		return { ...operand }
 	}
@@ -1180,11 +1194,9 @@ export function projectTabularOperand(
 	}
 	return {
 		source: operand.source ?? 'cell',
-		cell: {
-			...(table !== undefined ? { table } : {}),
-			...(row !== undefined ? { row } : {}),
-			...(column !== undefined ? { column } : {}),
-		},
+		...(table !== undefined ? { table } : {}),
+		...(row !== undefined ? { row } : {}),
+		...(column !== undefined ? { col: column } : {}),
 		...(operand.quote !== undefined ? { quote: operand.quote } : {}),
 		...(period !== undefined ? { period } : {}),
 		...(resolvedUnit.value !== undefined ? { unit: resolvedUnit.value } : {}),
@@ -1222,8 +1234,8 @@ export function parseTabularCell(
 		].filter((key) => key.length > 0),
 	)
 	const candidates: Array<{ readonly text: string; readonly fail: string }> = []
-	const rowKey = cell.row ?? cell.cell?.row
-	const colKey = cell.col ?? cell.cell?.column
+	const rowKey = cell.row
+	const colKey = cell.col
 	if (rowKey !== undefined && colKey !== undefined && source !== undefined) {
 		const lines = source
 			.split(CORTEX_LINE_BREAK_PATTERN)
@@ -2078,7 +2090,7 @@ export function renderModuleJavaScript(plan: CortexModulePayload): string {
 
 /** Builds paired TypeScript and JavaScript draft files from one `orkestrel.module-plan/v1` plan. */
 export function buildModuleDrafts(plan: CortexModulePayload): CortexModuleDrafts {
-	if (!/^[A-Za-z0-9_-]+$/u.test(plan.module)) {
+	if (!CORTEX_MODULE_NAME_PATTERN.test(plan.module)) {
 		throw new CortexError(`Unsafe module name "${plan.module}".`, {
 			code: 'CONTRACT',
 			context: { module: plan.module },
@@ -2169,7 +2181,7 @@ export function buildModuleDrafts(plan: CortexModulePayload): CortexModuleDrafts
 		}
 	}
 	for (const entry of nameChecks) {
-		if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(entry.name)) {
+		if (!CORTEX_MODULE_IDENT_PATTERN.test(entry.name)) {
 			throw new CortexError(`Unsafe module ${entry.role} identifier "${entry.name}".`, {
 				code: 'CONTRACT',
 				context: { name: entry.name, role: entry.role },
@@ -2708,8 +2720,8 @@ export function inspectTabularFault(
 			]
 			for (const op of operands) {
 				if (op === undefined || op.source === 'step') continue
-				const row = op.row ?? op.cell?.row
-				const col = op.col ?? op.cell?.column
+				const row = op.row
+				const col = op.col
 				if (row !== undefined && row.trim().length > 0) {
 					const norm = row.trim().toLowerCase()
 					if (!metrics.includes(norm)) metrics.push(norm)
@@ -2838,8 +2850,8 @@ export function inspectTabularFault(
 							? step.denominator
 							: undefined
 				if (baseOp === undefined || baseOp.source === 'step') continue
-				const rowKey = (baseOp.row ?? baseOp.cell?.row ?? '').trim().toLowerCase()
-				const colKey = (baseOp.col ?? baseOp.cell?.column ?? '').trim().toLowerCase()
+				const rowKey = (baseOp.row ?? '').trim().toLowerCase()
+				const colKey = (baseOp.col ?? '').trim().toLowerCase()
 				const matched = rowsByLabel.get(rowKey)
 				const cIdx = grid.headers.findIndex(
 					(header, index) => index > 0 && header.trim().toLowerCase() === colKey,
@@ -2953,8 +2965,133 @@ export function inspectPayloadTaint(
 		}
 	} else if ('route' in payload && payload.target !== null) {
 		candidates.push(['target', payload.target])
-	} else if ('kind' in payload && payload.kind === 'apply' && payload.defId !== undefined) {
-		candidates.push(['defId', payload.defId])
+	} else if ('status' in payload && payload.status === 'answer' && 'steps' in payload) {
+		if (payload.result !== undefined) candidates.push(['result', payload.result])
+		if (payload.unit !== undefined) candidates.push(['unit', payload.unit])
+		if (payload.scale !== undefined) candidates.push(['scale', payload.scale])
+		for (let idx = 0; idx < payload.steps.length; idx += 1) {
+			const step = payload.steps[idx]
+			if (step === undefined) continue
+			candidates.push([`steps[${String(idx)}].id`, step.id])
+			const slots: ReadonlyArray<readonly [string, CortexTabularCell | undefined]> = [
+				['from', step.from],
+				['to', step.to],
+				['numerator', step.numerator],
+				['denominator', step.denominator],
+			]
+			for (const [slotName, cell] of slots) {
+				if (cell === undefined) continue
+				if (cell.table !== undefined) {
+					candidates.push([`steps[${String(idx)}].${slotName}.table`, cell.table])
+				}
+				if (cell.row !== undefined) {
+					candidates.push([`steps[${String(idx)}].${slotName}.row`, cell.row])
+				}
+				if (cell.col !== undefined) {
+					candidates.push([`steps[${String(idx)}].${slotName}.col`, cell.col])
+				}
+				if (cell.quote !== undefined) {
+					candidates.push([`steps[${String(idx)}].${slotName}.quote`, cell.quote])
+				}
+				if (cell.unit !== undefined) {
+					candidates.push([`steps[${String(idx)}].${slotName}.unit`, cell.unit])
+				}
+				if (cell.scale !== undefined) {
+					candidates.push([`steps[${String(idx)}].${slotName}.scale`, cell.scale])
+				}
+				if (cell.step !== undefined) {
+					candidates.push([`steps[${String(idx)}].${slotName}.step`, cell.step])
+				}
+			}
+		}
+	} else if ('status' in payload && payload.status === 'abstain' && 'evidence' in payload) {
+		for (let idx = 0; idx < payload.evidence.length; idx += 1) {
+			const item = payload.evidence[idx]
+			if (item !== undefined) candidates.push([`evidence[${String(idx)}]`, item])
+		}
+	} else if ('kind' in payload) {
+		for (const [key, val] of Object.entries(payload.in)) {
+			candidates.push([`in.${key}`, key])
+			candidates.push([`in.${key}`, val])
+		}
+		for (let idx = 0; idx < payload.skip.length; idx += 1) {
+			const item = payload.skip[idx]
+			if (item !== undefined) candidates.push([`skip[${String(idx)}]`, item])
+		}
+		for (let idx = 0; idx < payload.miss.length; idx += 1) {
+			const item = payload.miss[idx]
+			if (item !== undefined) candidates.push([`miss[${String(idx)}]`, item])
+		}
+		if (payload.defId !== undefined) candidates.push(['defId', payload.defId])
+		if (payload.out !== undefined) candidates.push(['out', payload.out])
+		if (payload.question !== undefined) candidates.push(['question', payload.question])
+		if (payload.factors !== undefined) {
+			for (let idx = 0; idx < payload.factors.length; idx += 1) {
+				const factor = payload.factors[idx]
+				if (factor === undefined) continue
+				candidates.push([`factors[${String(idx)}].id`, factor.id])
+				candidates.push([`factors[${String(idx)}].from`, factor.from])
+			}
+		}
+		if (payload.rules !== undefined) {
+			for (let idx = 0; idx < payload.rules.length; idx += 1) {
+				const rule = payload.rules[idx]
+				if (rule === undefined) continue
+				candidates.push([`rules[${String(idx)}].id`, rule.id])
+				for (let w = 0; w < rule.when.length; w += 1) {
+					const cond = rule.when[w]
+					if (cond === undefined) continue
+					candidates.push([`rules[${String(idx)}].when[${String(w)}].field`, cond.field])
+					if (typeof cond.value === 'string') {
+						candidates.push([`rules[${String(idx)}].when[${String(w)}].value`, cond.value])
+					}
+				}
+				candidates.push([`rules[${String(idx)}].then.field`, rule.then.field])
+				if (typeof rule.then.value === 'string') {
+					candidates.push([`rules[${String(idx)}].then.value`, rule.then.value])
+				}
+			}
+		}
+		if (payload.facts !== undefined) {
+			for (let idx = 0; idx < payload.facts.length; idx += 1) {
+				const fact = payload.facts[idx]
+				if (fact === undefined) continue
+				candidates.push([`facts[${String(idx)}].pred`, fact.pred])
+				for (let t = 0; t < fact.terms.length; t += 1) {
+					const term = fact.terms[t]
+					if (typeof term === 'string') {
+						candidates.push([`facts[${String(idx)}].terms[${String(t)}]`, term])
+					}
+				}
+			}
+		}
+		if (payload.deductions !== undefined) {
+			for (let idx = 0; idx < payload.deductions.length; idx += 1) {
+				const ded = payload.deductions[idx]
+				if (ded === undefined) continue
+				candidates.push([`deductions[${String(idx)}].id`, ded.id])
+				candidates.push([`deductions[${String(idx)}].conclusion.pred`, ded.conclusion.pred])
+			}
+		}
+	} else if ('module' in payload && 'exports' in payload) {
+		candidates.push(['module', payload.module])
+		for (let idx = 0; idx < payload.exports.length; idx += 1) {
+			const fn = payload.exports[idx]
+			if (fn === undefined) continue
+			candidates.push([`exports[${String(idx)}].name`, fn.name])
+			for (let p = 0; p < fn.params.length; p += 1) {
+				const param = fn.params[p]
+				if (param !== undefined) {
+					candidates.push([`exports[${String(idx)}].params[${String(p)}].name`, param.name])
+				}
+			}
+			for (let s = 0; s < fn.steps.length; s += 1) {
+				const step = fn.steps[s]
+				if (step !== undefined && typeof step.value === 'string') {
+					candidates.push([`exports[${String(idx)}].steps[${String(s)}].value`, step.value])
+				}
+			}
+		}
 	}
 	const fields: string[] = []
 	for (const [label, rawVal] of candidates) {

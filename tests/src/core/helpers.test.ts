@@ -13,6 +13,7 @@ import {
 import {
 	buildModuleDrafts,
 	buildPrefixMessages,
+	buildStepExpression,
 	canonicalizeClaimAttribute,
 	checkAdapterRank,
 	collectGroundedNumbers,
@@ -567,7 +568,7 @@ describe('core helpers', () => {
 			const props = Reflect.get(Object(branch), 'properties')
 			const skipSchema = Reflect.get(Object(props), 'skip')
 			const missSchema = Reflect.get(Object(props), 'miss')
-			expect(Reflect.get(Object(skipSchema), 'maxItems')).toBe(8)
+			expect(Reflect.get(Object(skipSchema), 'maxItems')).toBe(12)
 			expect(Reflect.get(Object(skipSchema), 'uniqueItems')).toBeUndefined()
 			expect(Reflect.get(Object(missSchema), 'maxItems')).toBe(4)
 			expect(Reflect.get(Object(missSchema), 'uniqueItems')).toBeUndefined()
@@ -1105,7 +1106,7 @@ describe('core helpers', () => {
 		expect(parseTabularCell({ row: 'Revenue', col: 'Q1' }, csv, 'r1')).toStrictEqual({
 			value: 1234.5,
 		})
-		expect(parseTabularCell({ cell: { row: 'Revenue', column: 'Q2' } }, csv, 'r2')).toStrictEqual({
+		expect(parseTabularCell({ row: 'Revenue', col: 'Q2' }, csv, 'r2')).toStrictEqual({
 			value: 1500000,
 		})
 		expect(parseTabularCell({ row: 'Revenue', col: 'Flow' }, csv, 'r3')).toStrictEqual({
@@ -1196,7 +1197,9 @@ describe('core helpers', () => {
 			),
 		).toStrictEqual({
 			source: 'cell',
-			cell: { table: 'income', row: 'Revenue', column: 'FY2025' },
+			table: 'income',
+			row: 'Revenue',
+			col: 'FY2025',
 			quote: '$1.5M',
 			period: 'FY2025',
 			unit: 'USD',
@@ -1209,7 +1212,8 @@ describe('core helpers', () => {
 			),
 		).toStrictEqual({
 			source: 'cell',
-			cell: { row: 'Revenue', column: 'Flow (gal/min)' },
+			row: 'Revenue',
+			col: 'Flow (gal/min)',
 			quote: '41',
 			unit: 'gal/min',
 		})
@@ -1217,7 +1221,8 @@ describe('core helpers', () => {
 			projectTabularOperand({ source: 'cell', row: 'Series A', col: 'Label', quote: '10' }),
 		).toStrictEqual({
 			source: 'cell',
-			cell: { row: 'Series A', column: 'Label' },
+			row: 'Series A',
+			col: 'Label',
 			quote: '10',
 		})
 		expect(projectTabularOperand({ source: 'step', step: 's1' })).toStrictEqual({
@@ -1536,5 +1541,14 @@ describe('core helpers', () => {
 		} finally {
 			programs.destroy()
 		}
+	})
+
+	it('fails closed in buildStepExpression when a binary or ratio_percent op omits right', () => {
+		expect(() => buildStepExpression('ratio_percent', 'num', undefined)).toThrow(
+			'requires a right operand',
+		)
+		expect(() => buildStepExpression('add', 'left', undefined)).toThrow('requires a right operand')
+		expect(() => buildStepExpression('divide', 'num', '   ')).toThrow('requires a right operand')
+		expect(buildStepExpression('abs', 'x', undefined)).toBeDefined()
 	})
 })

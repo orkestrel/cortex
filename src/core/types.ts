@@ -131,19 +131,11 @@ export type CortexTabularAbstainReason =
 	| 'conflicting_rows'
 	| 'undefined_base'
 
-/** Describes a structured cell coordinate inside the closed `orkestrel.tabular-program/v1` wire body. */
-export interface CortexTabularCoordinate {
-	readonly table?: string
-	readonly row?: string
-	readonly column?: string
-}
-
 /** Describes one cell or prior-step reference inside the closed `orkestrel.tabular-program/v1` wire body. */
 export interface CortexTabularCell {
 	readonly source?: string
 	readonly step?: string
 	readonly table?: string
-	readonly cell?: CortexTabularCoordinate
 	readonly row?: string
 	readonly col?: string
 	readonly quote?: string
@@ -637,6 +629,7 @@ export interface CortexModuleResult {
 	readonly contract: 'module'
 	readonly module: string
 	readonly drafts: CortexModuleDrafts
+	readonly injection?: CortexInjectionReport
 	readonly errors: readonly string[]
 }
 

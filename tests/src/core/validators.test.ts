@@ -94,7 +94,9 @@ describe('core validators', () => {
 						relation: 'ratio',
 						numerator: {
 							source: 't1',
-							cell: { table: 'ops', row: 'hits', column: 'q1' },
+							table: 'ops',
+							row: 'hits',
+							col: 'q1',
 							quote: '10',
 							period: 'Q1',
 							unit: 'count',
@@ -102,7 +104,9 @@ describe('core validators', () => {
 						},
 						denominator: {
 							source: 't1',
-							cell: { table: 'ops', row: 'total', column: 'q1' },
+							table: 'ops',
+							row: 'total',
+							col: 'q1',
 							quote: '20',
 						},
 					},
@@ -583,6 +587,54 @@ describe('core validators', () => {
 						steps: [{ id: 's1', op: 'literal', value: 1 }],
 						out: 's1',
 						verdict: 'accept',
+					},
+				],
+			}),
+		).toBe(false)
+		expect(
+			isCortexTabularCell({
+				source: 'cell',
+				cell: { table: 'rev', row: 'sales', column: '2020' },
+			}),
+		).toBe(false)
+		expect(
+			isCortexModulePayload({
+				module: 'bad\nmod',
+				exports: [
+					{
+						name: 'addTwo',
+						params: [],
+						result: 'number',
+						steps: [{ id: 's1', op: 'literal', value: 1 }],
+						out: 's1',
+					},
+				],
+			}),
+		).toBe(false)
+		expect(
+			isCortexModulePayload({
+				module: 'clean-mod',
+				exports: [
+					{
+						name: '1badName',
+						params: [],
+						result: 'number',
+						steps: [{ id: 's1', op: 'literal', value: 1 }],
+						out: 's1',
+					},
+				],
+			}),
+		).toBe(false)
+		expect(
+			isCortexModulePayload({
+				module: 'clean-mod',
+				exports: [
+					{
+						name: 'addTwo',
+						params: [{ name: 'a\\u0000', form: 'number' }],
+						result: 'number',
+						steps: [{ id: 's1', op: 'literal', value: 1 }],
+						out: 's1',
 					},
 				],
 			}),
