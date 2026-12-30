@@ -1,4 +1,5 @@
 import type {
+	ChoiceQuestion,
 	ConversationInterface,
 	JudgeInterface,
 	Message,
@@ -10,7 +11,12 @@ import type {
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type { IntakeInterface } from '@orkestrel/intake'
-import type { Account, NarratorInterface, ReadbackResult } from '@orkestrel/interpret'
+import type {
+	Account,
+	InterpretInterface,
+	NarratorInterface,
+	ReadbackResult,
+} from '@orkestrel/interpret'
 import type {
 	MemoryClaim,
 	MemoryCommitResult,
@@ -21,6 +27,7 @@ import type {
 	MemoryRecallQuery,
 } from '@orkestrel/memory'
 import type { Draft, StageResult } from '@orkestrel/probe'
+import type { ProgramDefinition, ProgramManagerInterface, ProgramResult } from '@orkestrel/program'
 import type {
 	Aggregation,
 	Comparison,
@@ -28,8 +35,14 @@ import type {
 	MathOperation,
 	ReasonInterface,
 } from '@orkestrel/reason'
-import type { ToolManagerInterface, ToolResult } from '@orkestrel/tool'
-import type { LifecycleStatus, WorkflowOptions, WorkflowResult } from '@orkestrel/workflow'
+import type { ToolCall, ToolManagerInterface, ToolResult } from '@orkestrel/tool'
+import type {
+	LifecycleStatus,
+	WorkflowDefinition,
+	WorkflowResult,
+	WorkflowRunOptions,
+	WorkflowRunnerInterface,
+} from '@orkestrel/workflow'
 
 /** Names one stage of the eight-stage cognitive turn cycle. */
 export type CortexStage =
@@ -49,7 +62,30 @@ export type CortexMode = 'chat' | 'switch' | 'inspect'
 export type CortexState = 'idle' | 'active' | 'closed'
 
 /** Names the key selector for one closed deterministic wire contract. */
-export type CortexContractKey = 'tabular' | 'reason' | 'claims' | 'turn'
+export type CortexContractKey = 'tabular' | 'reason' | 'claims' | 'turn' | 'module'
+
+/** Names the Pass-2 narration strategy for settled structured contract results. */
+export type CortexNarrateMode = 'deterministic' | 'model'
+
+/** Names an adapter slot mapped by cortex routing. */
+export type CortexAdapterKey = CortexContractKey
+
+/** Maps closed contract slots to adapter labels supplied to the provider. */
+export type CortexAdapterMap = Partial<
+	Readonly<Record<CortexContractKey, string | readonly string[]>>
+>
+
+/** Names the role played by one provider invocation within a cognitive turn. */
+export type CortexPassRole = 'direct' | 'plan' | 'tool' | 'repair' | 'narrate'
+
+/** Maps registered ids to `@orkestrel/reason` definitions or `@orkestrel/program` definitions. */
+export type CortexDefinitionRegistry = ReadonlyMap<string, Definition | ProgramDefinition>
+
+/** Maps registered workflow ids to `@orkestrel/workflow` definitions for `route: 'delegate'`. */
+export type CortexWorkflowRegistry = ReadonlyMap<string, WorkflowDefinition>
+
+/** Maps closed turn routes to sets of caller-registered target names admitted when `budget` is `null`. */
+export type CortexTargetRegistry = Readonly<Partial<Record<CortexTurnRoute, ReadonlySet<string>>>>
 
 /** Names the versioned identifier of one closed deterministic wire contract. */
 export type CortexContractId =
@@ -57,6 +93,7 @@ export type CortexContractId =
 	| 'orkestrel.reason-plan/v1'
 	| 'orkestrel.claim-set/v1'
 	| 'orkestrel.turn-step/v1'
+	| 'orkestrel.module-plan/v1'
 
 /** Names the trust rank assigned to recalled evidence in descending authority order. */
 export type CortexProvenance = 'verified' | 'asserted' | 'inferred'
@@ -71,6 +108,8 @@ export type CortexErrorCode =
 	| 'PROBE'
 	| 'RESIDENCY'
 	| 'PREFIX'
+	| 'CONCURRENCY'
+	| 'BUDGET'
 	| 'ABORT'
 	| 'DESTROYED'
 
@@ -84,18 +123,40 @@ export interface CortexErrorOptions {
 	readonly cause?: unknown
 }
 
-/** Describes one cell reference inside the frozen `orkestrel.tabular-program/v1` wire body. */
+/** Names the abstention reason inside the frozen `orkestrel.tabular-program/v1` wire contract. */
+export type CortexTabularAbstainReason =
+	| 'missing_cell'
+	| 'ambiguous_period'
+	| 'unit_mismatch'
+	| 'conflicting_rows'
+	| 'undefined_base'
+
+/** Describes a structured cell coordinate inside the closed `orkestrel.tabular-program/v1` wire body. */
+export interface CortexTabularCoordinate {
+	readonly table?: string
+	readonly row?: string
+	readonly column?: string
+}
+
+/** Describes one cell or prior-step reference inside the closed `orkestrel.tabular-program/v1` wire body. */
 export interface CortexTabularCell {
-	readonly row: string
-	readonly col: string
-	readonly quote: string
+	readonly source?: string
+	readonly step?: string
+	readonly table?: string
+	readonly cell?: CortexTabularCoordinate
+	readonly row?: string
+	readonly col?: string
+	readonly quote?: string
+	readonly period?: string
+	readonly unit?: string
+	readonly scale?: string
 }
 
 /** Describes one step inside the frozen `orkestrel.tabular-program/v1` wire body. */
 export interface CortexTabularStep {
 	readonly id: string
 	readonly op: 'minus' | 'percent_change' | 'divide' | 'add' | 'multiply'
-	readonly relation: 'temporal' | 'part_of_whole' | 'ratio' | 'composite'
+	readonly relation: 'temporal' | 'part_of_whole' | 'ratio' | 'composite' | 'comparison'
 	readonly intent?: 'change' | 'decrease'
 	readonly from?: CortexTabularCell
 	readonly to?: CortexTabularCell
@@ -119,8 +180,8 @@ export type CortexTabularPayload =
 	  }
 	| {
 			readonly status: 'abstain'
-			readonly reason: string
-			readonly evidence: ReadonlyArray<Readonly<Record<string, unknown>>>
+			readonly reason: CortexTabularAbstainReason
+			readonly evidence: readonly string[]
 	  }
 
 /**
@@ -325,12 +386,101 @@ export interface CortexTurnPayload {
 	readonly why: CortexTurnWhy
 }
 
-/** Unions the four closed wire contract payloads admitted by the deterministic dispatcher. */
+/** Names one closed erasable value annotation emitted by `orkestrel.module-plan/v1`. */
+export type CortexModuleForm =
+	| 'string'
+	| 'number'
+	| 'boolean'
+	| 'void'
+	| 'unknown'
+	| 'null'
+	| 'undefined'
+	| 'strings'
+	| 'numbers'
+	| 'booleans'
+
+/** Names one flat non-recursive SSA operation admitted by `orkestrel.module-plan/v1`. */
+export type CortexModuleOp =
+	| 'literal'
+	| 'param'
+	| 'add'
+	| 'subtract'
+	| 'multiply'
+	| 'divide'
+	| 'modulo'
+	| 'negate'
+	| 'not'
+	| 'equals'
+	| 'strict_not'
+	| 'above'
+	| 'below'
+	| 'from'
+	| 'to'
+	| 'and'
+	| 'or'
+	| 'select'
+	| 'concat'
+	| 'length'
+	| 'trim'
+	| 'lower'
+	| 'upper'
+	| 'includes'
+	| 'starts'
+	| 'ends'
+	| 'finite'
+	| 'integer'
+	| 'blank'
+	| 'min'
+	| 'max'
+	| 'abs'
+	| 'floor'
+	| 'ceil'
+	| 'round'
+
+/** Describes one named parameter inside an exported `orkestrel.module-plan/v1` function. */
+export interface CortexModuleParam {
+	readonly name: string
+	readonly form: CortexModuleForm
+}
+
+/** Describes one flat SSA step inside an exported `orkestrel.module-plan/v1` function. */
+export interface CortexModuleStep {
+	readonly id: string
+	readonly op: CortexModuleOp
+	readonly value?: string | number | boolean | null
+	readonly left?: string
+	readonly right?: string
+	readonly cond?: string
+}
+
+/** Describes one named exported function inside an `orkestrel.module-plan/v1` module plan. */
+export interface CortexModuleExport {
+	readonly name: string
+	readonly params: readonly CortexModuleParam[]
+	readonly result: CortexModuleForm
+	readonly steps: readonly CortexModuleStep[]
+	readonly out: string
+}
+
+/** Describes a decoded payload for the closed `orkestrel.module-plan/v1` dual-emit wire contract. */
+export interface CortexModulePayload {
+	readonly module: string
+	readonly exports: readonly CortexModuleExport[]
+}
+
+/** Pairs the emitted erasable TypeScript and executable JavaScript drafts for one module plan. */
+export interface CortexModuleDrafts {
+	readonly ts: Draft
+	readonly js: Draft
+}
+
+/** Unions the five closed wire contract payloads admitted by the deterministic dispatcher. */
 export type CortexContractPayload =
 	| CortexTabularPayload
 	| CortexReasonPayload
 	| CortexClaimPayload
 	| CortexTurnPayload
+	| CortexModulePayload
 
 /** Reports multiset operand-census checks for a compiled reason plan. */
 export interface CortexCensusReport {
@@ -375,6 +525,22 @@ export interface CortexRouteDecision {
 	readonly left?: number
 	readonly need?: number
 	readonly target?: string
+	readonly escalated?: boolean
+	readonly errors: readonly string[]
+}
+
+/** Records one deterministic claim attribute canonicalization produced by the 3-gate limit check. */
+export interface CortexCanonicalizedClaim {
+	readonly id: string
+	readonly attr: string
+	readonly original: string
+	readonly dimension: string
+	readonly provenance: CortexProvenance
+}
+
+/** Reports pure-TypeScript type-checking results for an `orkestrel.module-plan/v1` payload. */
+export interface CortexModuleTypeReport {
+	readonly passed: boolean
 	readonly errors: readonly string[]
 }
 
@@ -388,6 +554,35 @@ export interface CortexReadbackReport {
 	readonly errors: readonly string[]
 }
 
+/** Describes one parsed structured markdown, TSV, or CSV table extracted from a prompt. */
+export interface CortexTableGrid {
+	readonly format: 'md' | 'tsv' | 'csv'
+	readonly headers: readonly string[]
+	readonly rows: ReadonlyArray<readonly string[]>
+}
+
+/** Describes one deterministic structured-table fault discovered prior to or during dispatch. */
+export interface CortexTabularFault {
+	readonly reason: CortexTabularAbstainReason
+	readonly evidence: readonly string[]
+}
+
+/** Describes one Stage-1 prompt-injection span detected through `@orkestrel/intake`. */
+export interface CortexInjectionMatch {
+	readonly id: string
+	readonly start: number
+	readonly end: number
+	readonly pattern: string
+}
+
+/** Reports Stage-1 prompt-injection detection and output-field taint findings for one dispatch. */
+export interface CortexInjectionReport {
+	readonly flagged: boolean
+	readonly tainted: boolean
+	readonly matches: readonly CortexInjectionMatch[]
+	readonly fields: readonly string[]
+}
+
 /** Reports deterministic evaluation of one `orkestrel.tabular-program/v1` payload. */
 export interface CortexTabularResult {
 	readonly contract: 'tabular'
@@ -397,6 +592,8 @@ export interface CortexTabularResult {
 	readonly unit?: string
 	readonly scale?: string
 	readonly reason?: string
+	readonly evidence?: readonly string[]
+	readonly injection?: CortexInjectionReport
 	readonly errors: readonly string[]
 }
 
@@ -410,8 +607,10 @@ export interface CortexReasonResult {
 	readonly target?: string
 	readonly value?: unknown
 	readonly projected?: unknown
+	readonly program?: ProgramResult
 	readonly account: string
 	readonly prose: string
+	readonly injection?: CortexInjectionReport
 	readonly errors: readonly string[]
 }
 
@@ -420,6 +619,8 @@ export interface CortexClaimResult {
 	readonly contract: 'claims'
 	readonly verdict: CortexGroundVerdict
 	readonly revision?: CortexRevisionResult
+	readonly canonicalized?: readonly CortexCanonicalizedClaim[]
+	readonly injection?: CortexInjectionReport
 	readonly errors: readonly string[]
 }
 
@@ -427,15 +628,25 @@ export interface CortexClaimResult {
 export interface CortexTurnDecisionResult {
 	readonly contract: 'turn'
 	readonly decision: CortexRouteDecision
+	readonly injection?: CortexInjectionReport
 	readonly errors: readonly string[]
 }
 
-/** Unions outcomes produced by the four closed deterministic contract dispatchers. */
+/** Reports deterministic dual-emit compilation of one `orkestrel.module-plan/v1` payload. */
+export interface CortexModuleResult {
+	readonly contract: 'module'
+	readonly module: string
+	readonly drafts: CortexModuleDrafts
+	readonly errors: readonly string[]
+}
+
+/** Unions outcomes produced by the five closed deterministic contract dispatchers. */
 export type CortexContractResult =
 	| CortexTabularResult
 	| CortexReasonResult
 	| CortexClaimResult
 	| CortexTurnDecisionResult
+	| CortexModuleResult
 
 /** Configures one deterministic numeric limit check attached to a claim revision turn. */
 export interface CortexLimitSpec {
@@ -448,6 +659,7 @@ export interface CortexLimitSpec {
 /** Carries one host-declared adapter pack manifest admitted before storage download. */
 export interface CortexAdapterManifest {
 	readonly name: string
+	readonly contract: CortexContractId
 	readonly digest: string
 	readonly rank: number
 	readonly bytes: number
@@ -468,8 +680,55 @@ export interface CortexResidencyMeasure {
 export interface CortexResidencyInterface {
 	readonly mode: CortexMode
 	readonly budget: BudgetInterface<number>
+	/** Reads current tab, host, worker, and GPU byte usage against the residency budget. */
 	measure(): Promise<CortexResidencyMeasure>
+	/** Serializes an exclusive mode transition and rolls back when budget measurement fails. */
 	enter(mode: CortexMode, signal?: AbortSignal): Promise<void>
+}
+
+/** Pairs an admitted payload with the exact contract key recognized at intake. */
+export interface CortexAdmitted {
+	readonly key: CortexContractKey
+	readonly payload: CortexContractPayload
+}
+
+/** Records timing, routing, adapter, and usage metadata for one provider pass in a turn. */
+export interface CortexPassRecord {
+	readonly index: number
+	readonly role: CortexPassRole
+	readonly contract?: CortexContractKey
+	readonly adapter?: string | readonly string[]
+	readonly served?: string | readonly string[]
+	readonly first?: number
+	readonly elapsed: number
+	readonly usage?: TokenUsage
+}
+
+/**
+ * Describes a host-independent falsifiable claim shape satisfied structurally by `@orkestrel/probe/browser`.
+ *
+ * @remarks
+ * Browser `prove()` guards `control.stage === 'type'` at runtime before delegating to
+ * `@orkestrel/probe/browser`, whose `BrowserClaim` fixes `control.stage` to `'type'`.
+ */
+export interface CortexProbeClaim {
+	readonly case: { readonly files: readonly Draft[] }
+	readonly control: {
+		readonly files: readonly Draft[]
+		readonly stage: string
+		readonly reason: string
+	}
+}
+
+/** Describes a host-independent proof verdict shape satisfied structurally by `@orkestrel/probe/browser`. */
+export interface CortexProbeVerdict {
+	readonly id: string
+	readonly digest: string
+	readonly case: readonly StageResult[]
+	readonly control: readonly StageResult[]
+	readonly elapsed: number
+	readonly reason?: string
+	readonly receipt?: string
 }
 
 /** Configures prefix-stability pinning and recollection budget for KV-cache reuse. */
@@ -477,6 +736,7 @@ export interface CortexPrefixOptions {
 	readonly limit?: number
 	readonly recall?: number
 	readonly block?: number
+	readonly capacity?: number
 	readonly budget?: BudgetInterface<number>
 }
 
@@ -515,15 +775,25 @@ export interface CortexRecallResult {
 
 /** Bridges `@orkestrel/memory` recall outputs into prefix-stable `@orkestrel/agent` recollections. */
 export interface CortexRecallBridgeInterface {
+	/** Recalls claims and edges from memory and projects them into a sorted recollection. */
 	collect(query: MemoryRecallQuery, options?: CortexRecallOptions): Promise<CortexRecallResult>
+	/** Converts a raw memory recall into a provenance-sorted, budget-filtered recollection. */
 	project(recall: MemoryRecall, options?: CortexRecallOptions): Recollection
+	/** Formats a single memory claim or edge into a tagged recollection entry. */
 	format(entry: MemoryClaim | MemoryEdge, provenance: CortexProvenance): RecollectionEntry
+	/** Orders recollection entries deterministically by provenance rank, name, and content. */
 	sort(entries: readonly RecollectionEntry[]): readonly RecollectionEntry[]
 }
 
 /** Describes a host-independent probe port implemented by `@orkestrel/probe/browser` in browser builds. */
 export interface CortexProbePortInterface {
+	/** Inspects candidate draft files and returns the resulting probe stage outcome. */
 	inspect(files: readonly Draft[], signal?: AbortSignal): Promise<StageResult>
+	/** Evaluates a falsifiable claim against a negative control when supported by the port. */
+	prove?(claim: CortexProbeClaim, signal?: AbortSignal): Promise<CortexProbeVerdict>
+	/** Releases transient probe resources without destroying the enclosing port when supported. */
+	release?(): Promise<void>
+	/** Disposes the probe port and any underlying worker or handle. */
 	destroy(): Promise<void>
 }
 
@@ -547,23 +817,28 @@ export interface CortexDispatchBudget {
 export interface CortexDispatchContext {
 	readonly prompt: string
 	readonly source?: string
+	readonly sources?: readonly string[]
 	readonly candidate?: Readonly<Record<string, unknown>>
 	readonly episode?: string
 	readonly limit?: CortexLimitSpec
-	readonly registry?: ReadonlyMap<string, Definition>
+	readonly registry?: CortexDefinitionRegistry
+	readonly targets?: CortexTargetRegistry
 	readonly budget?: CortexDispatchBudget
 	readonly signal?: AbortSignal
 }
 
-/** Executes the closed four-contract intake, verification, and deterministic dispatch seam. */
+/** Executes the closed five-contract intake, verification, and deterministic dispatch seam. */
 export interface CortexDispatcherInterface {
 	readonly intake: IntakeInterface
-	admit(raw: string, contract?: CortexContractKey): CortexContractPayload | undefined
+	/** Admits raw JSON text against the closed five-contract intake gate. */
+	admit(raw: string, contract?: CortexContractKey): CortexAdmitted | undefined
+	/** Evaluates an admitted payload deterministically for the named closed contract. */
 	execute(
 		contract: CortexContractKey,
 		payload: CortexContractPayload,
 		context: CortexDispatchContext,
 	): Promise<CortexContractResult>
+	/** Disposes the intake gate and any owned program manager once. */
 	destroy(): void
 }
 
@@ -573,19 +848,28 @@ export interface CortexTurnInput {
 	readonly request: Message
 	readonly system: string
 	readonly subjects?: readonly string[]
+	readonly sources?: readonly string[]
+	readonly candidate?: Readonly<Record<string, unknown>>
 	readonly files?: readonly Draft[]
-	readonly registry?: ReadonlyMap<string, Definition>
+	readonly claim?: CortexProbeClaim
+	readonly registry?: CortexDefinitionRegistry
+	readonly workflows?: CortexWorkflowRegistry
+	readonly targets?: CortexTargetRegistry
 	readonly limit?: CortexLimitSpec
 }
 
-/** Configures per-turn overrides reusing `@orkestrel/budget` and `@orkestrel/workflow` contracts. */
+/** Configures per-turn overrides reusing `@orkestrel/budget`, `@orkestrel/agent`, and `@orkestrel/workflow` contracts. */
 export interface CortexTurnOptions {
 	readonly signal?: AbortSignal
 	readonly budget?: BudgetInterface<TokenUsage>
 	readonly allowance?: BudgetInterface<TokenUsage>
-	readonly workflow?: WorkflowOptions
+	readonly workflow?: Omit<WorkflowRunOptions, 'signal' | 'budget'>
 	readonly contract?: CortexContractKey
 	readonly adapter?: string | readonly string[]
+	readonly schema?: Readonly<Record<string, unknown>>
+	readonly narrate?: CortexNarrateMode
+	readonly turns?: number
+	readonly floor?: number
 	readonly think?: boolean
 	readonly mode?: CortexMode
 	readonly fix?: number
@@ -596,13 +880,19 @@ export interface CortexTurnResult {
 	readonly status: LifecycleStatus
 	readonly content: string
 	readonly thought?: string
+	readonly route?: CortexRouteDecision
 	readonly stages: readonly CortexStageRecord[]
+	readonly passes: readonly CortexPassRecord[]
+	readonly tools: readonly ToolResult[]
 	readonly workflow?: WorkflowResult
 	readonly recall?: CortexRecallResult
 	readonly dispatch?: CortexContractResult
 	readonly narration?: Account
 	readonly readback?: CortexReadbackReport
 	readonly probe?: readonly StageResult[]
+	readonly proven?: boolean
+	readonly verdict?: CortexProbeVerdict
+	readonly episode?: string
 	readonly filed?: MemoryCommitResult
 	readonly usage?: TokenUsage
 	readonly prefix: CortexPrefixState
@@ -613,9 +903,21 @@ export interface CortexTurnResult {
 /** Unions stream events yielded during execution of one cognitive turn. */
 export type CortexTurnEvent =
 	| { readonly phase: 'stage'; readonly record: CortexStageRecord }
-	| { readonly phase: 'delta'; readonly delta: ProviderDelta }
+	| { readonly phase: 'pass'; readonly pass: CortexPassRecord }
+	| {
+			readonly phase: 'plan'
+			readonly contract: CortexContractKey
+			readonly payload: CortexContractPayload
+	  }
+	| { readonly phase: 'delta'; readonly pass: number; readonly delta: ProviderDelta }
+	| { readonly phase: 'call'; readonly call: ToolCall }
+	| { readonly phase: 'tool'; readonly call: ToolCall; readonly result: ToolResult }
+	| {
+			readonly phase: 'prove'
+			readonly results: readonly StageResult[]
+			readonly verdict?: CortexProbeVerdict
+	  }
 	| { readonly phase: 'dispatch'; readonly result: CortexContractResult }
-	| { readonly phase: 'tool'; readonly result: ToolResult }
 	| { readonly phase: 'complete'; readonly result: CortexTurnResult }
 
 /** Maps observable events published by a cortex instance to their argument tuples. */
@@ -644,18 +946,28 @@ export interface CortexOptions {
 	readonly judge?: JudgeInterface
 	readonly memory: MemoryInterface
 	readonly intake?: IntakeInterface
+	readonly interpret?: InterpretInterface
+	readonly programs?: ProgramManagerInterface
 	readonly reason?: ReasonInterface
 	readonly narrator?: NarratorInterface
 	readonly tools?: ToolManagerInterface
+	readonly runner?: WorkflowRunnerInterface
+	readonly workflows?: CortexWorkflowRegistry
+	readonly registry?: CortexDefinitionRegistry
+	readonly targets?: CortexTargetRegistry
 	readonly residency?: CortexResidencyInterface
 	readonly budget?: BudgetInterface<TokenUsage>
 	readonly allowance?: BudgetInterface<TokenUsage>
-	readonly workflow?: WorkflowOptions
+	readonly workflow?: WorkflowRunOptions
+	readonly adapters?: CortexAdapterMap
+	readonly narrate?: CortexNarrateMode
+	readonly floor?: number
+	readonly turns?: number
+	readonly question?: ChoiceQuestion
 	readonly prefix?: CortexPrefixOptions
 	readonly probe?: CortexProbePortInterface
 	readonly signal?: AbortSignal
 	readonly strict?: boolean
-	readonly limit?: number
 	readonly fix?: number
 }
 
@@ -671,12 +983,14 @@ export interface CortexResidencyOptions {
 	) => Promise<void> | void
 }
 
-/** Configures construction of a closed four-contract deterministic dispatcher. */
+/** Configures construction of a closed five-contract deterministic dispatcher. */
 export interface CortexDispatcherOptions {
 	readonly intake?: IntakeInterface
+	readonly programs?: ProgramManagerInterface
 	readonly reason?: ReasonInterface
 	readonly narrator?: NarratorInterface
 	readonly memory?: MemoryInterface
+	readonly targets?: CortexTargetRegistry
 }
 
 /** Defines the domain-agnostic eight-stage cognitive orchestration contract. */
@@ -687,18 +1001,29 @@ export interface CortexInterface {
 	readonly emitter: EmitterInterface<CortexEventMap>
 	readonly memory: MemoryInterface
 	readonly intake: IntakeInterface
+	readonly interpret: InterpretInterface | undefined
+	readonly programs: ProgramManagerInterface
 	readonly reason: ReasonInterface
 	readonly narrator: NarratorInterface
 	readonly tools: ToolManagerInterface
+	readonly runner: WorkflowRunnerInterface | undefined
 	readonly residency: CortexResidencyInterface | undefined
+	readonly schemas: Readonly<Record<CortexContractKey, Readonly<Record<string, unknown>>>>
+	/** Executes one eight-stage cognitive turn and resolves with the final turn result. */
 	generate(input: CortexTurnInput, options?: CortexTurnOptions): Promise<CortexTurnResult>
+	/** Streams events for one eight-stage cognitive turn and returns the final turn result. */
 	stream(
 		input: CortexTurnInput,
 		options?: CortexTurnOptions,
 	): AsyncGenerator<CortexTurnEvent, CortexTurnResult>
+	/** Transitions the orchestrator and optional residency controller into the requested mode. */
 	enter(mode: CortexMode, signal?: AbortSignal): Promise<void>
+	/** Delegates subject erasure to memory and emits a `forget` event. */
 	forget(subject: string, options?: MemoryForgetOptions): Promise<void>
+	/** Aborts every active cognitive turn controller with the supplied reason. */
 	abort(reason?: unknown): void
-	clear(): Promise<void>
+	/** Clears transient interpretation state while preserving stored memory beliefs and emits `clear`. */
+	clear(): void
+	/** Closes the orchestrator, aborts active turns, and disposes owned dependencies once. */
 	destroy(): Promise<void>
 }

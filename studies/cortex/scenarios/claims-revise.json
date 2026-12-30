@@ -1,0 +1,37 @@
+{
+	"id": "claims-revise",
+	"goals": [
+		{
+			"id": "revise-add-supersede",
+			"input": {
+				"family": "claims",
+				"tag": "confirm",
+				"contract": "claims",
+				"source": "Relay-9 voltage is 12 V. Update: Relay-9 voltage is 24 V.",
+				"prompt": "Revise belief from the source with prior add and update supersede: Relay-9 voltage is 12 V. Update: Relay-9 voltage is 24 V."
+			}
+		},
+		{
+			"id": "revise-retract",
+			"input": {
+				"family": "claims",
+				"tag": "confirm",
+				"contract": "claims",
+				"source": "Retract Relay-9 voltage 24 V.",
+				"prompt": "Record a retract update for Relay-9 voltage from: Retract Relay-9 voltage 24 V."
+			}
+		},
+		{
+			"id": "clear-and-forget",
+			"input": {
+				"family": "claims",
+				"tag": "confirm",
+				"contract": "claims",
+				"source": "Valve-3 pressure is 45 kPa.",
+				"probeMemory": "clear-and-forget",
+				"forgetSubject": "valve-3",
+				"prompt": "Use task revise to add a prior claim for valve-3 from: Valve-3 pressure is 45 kPa."
+			}
+		}
+	]
+}

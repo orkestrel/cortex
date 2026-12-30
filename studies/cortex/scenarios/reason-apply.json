@@ -1,0 +1,44 @@
+{
+	"id": "reason-apply",
+	"goals": [
+		{
+			"id": "clarify-missing",
+			"input": {
+				"family": "reason",
+				"tag": "confirm",
+				"contract": "reason",
+				"prompt": "Calculate the total shipping cost per parcel."
+			}
+		},
+		{
+			"id": "apply-license-pass",
+			"input": {
+				"family": "reason",
+				"tag": "confirm",
+				"contract": "reason",
+				"registerProgram": true,
+				"prompt": "Apply registered program prog-license with licensed true."
+			}
+		},
+		{
+			"id": "apply-license-fail",
+			"input": {
+				"family": "reason",
+				"tag": "confirm",
+				"contract": "reason",
+				"registerProgram": true,
+				"prompt": "Apply registered program prog-license with licensed false."
+			}
+		},
+		{
+			"id": "apply-unknown-def",
+			"input": {
+				"family": "reason",
+				"tag": "confirm",
+				"contract": "reason",
+				"registerProgram": true,
+				"prompt": "Apply registered program prog-nonexistent with licensed true."
+			}
+		}
+	]
+}

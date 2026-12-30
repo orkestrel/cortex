@@ -73,6 +73,7 @@ export class CortexResidency implements CortexResidencyInterface {
 		return this.#budget
 	}
 
+	/** Reads current tab, host, worker, and GPU byte usage against the residency budget. */
 	async measure(): Promise<CortexResidencyMeasure> {
 		if (this.#measure !== undefined) return this.#measure()
 		return {
@@ -85,6 +86,7 @@ export class CortexResidency implements CortexResidencyInterface {
 		}
 	}
 
+	/** Serializes an exclusive mode transition and rolls back when budget measurement fails. */
 	enter(mode: CortexMode, signal?: AbortSignal): Promise<void> {
 		if (!isCortexMode(mode)) {
 			return Promise.reject(
@@ -119,11 +121,19 @@ export class CortexResidency implements CortexResidencyInterface {
 		if (this.#transition !== undefined) {
 			await this.#transition(mode, previous, signal)
 		}
-		const reading = await this.measure()
-		if (!reading.within) {
+		const sample = await this.measure()
+		if (!sample.within) {
+			if (this.#transition !== undefined) {
+				try {
+					await this.#transition(previous, mode, signal)
+				} catch {
+					// Keep the primary RESIDENCY error visible if rollback also fails.
+				}
+			}
+			this.#mode = previous
 			throw new CortexError(
-				`Residency transition to '${mode}' exceeded byte budget ${String(reading.budget)}.`,
-				{ code: 'RESIDENCY', context: { mode, total: reading.total, budget: reading.budget } },
+				`Residency transition to '${mode}' exceeded byte budget ${String(sample.budget)}.`,
+				{ code: 'RESIDENCY', context: { mode, total: sample.total, budget: sample.budget } },
 			)
 		}
 		this.#mode = mode

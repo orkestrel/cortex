@@ -1,12 +1,7 @@
-import {
-	defaultOption,
-	optionFaultToError,
-	optionalOption,
-	resolveOptions,
-} from '@orkestrel/contract'
+import { defaultOption, optionalOption, resolveOptions } from '@orkestrel/contract'
 import type { DriverInterface } from '@orkestrel/database'
 import { createIndexedDBDriver } from '@orkestrel/database/browser'
-import { CortexError } from '@src/core'
+import { refuseCortexOption } from '@src/core'
 import { CORTEX_BROWSER_DATABASE } from './constants.js'
 import { CortexBrowser } from './CortexBrowser.js'
 import type {
@@ -39,10 +34,7 @@ export function createBrowserDatabase(
 		},
 		{
 			door: 'createBrowserDatabase',
-			refuse: (fault) => {
-				const cause = optionFaultToError(fault, 'createBrowserDatabase')
-				return new CortexError(cause.message, { code: 'ARGUMENT', cause })
-			},
+			refuse: (fault) => refuseCortexOption(fault, 'createBrowserDatabase'),
 		},
 	)
 	return resolved.driver ?? createIndexedDBDriver(resolved.name)

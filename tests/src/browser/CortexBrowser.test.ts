@@ -1,8 +1,10 @@
+import { createConversation } from '@orkestrel/agent'
+import { createBudget } from '@orkestrel/budget'
 import { IndexedDBDriver } from '@orkestrel/database/browser'
 import { Emitter } from '@orkestrel/emitter'
-import type { BrowserProbeEventMap } from '@orkestrel/probe/browser'
+import type { BrowserClaim, BrowserProbeEventMap } from '@orkestrel/probe/browser'
 import { isBrowserVerdict } from '@orkestrel/probe/browser'
-import { captureError, waitForCondition, waitForDelay } from '@orkestrel/test'
+import { captureError, createSignal, waitForCondition, waitForDelay } from '@orkestrel/test'
 import { CortexBrowser, createCortexBrowser } from '@src/browser'
 import { isCortexError } from '@src/core'
 import { describe, expect, it } from 'vitest'
@@ -680,4 +682,424 @@ describe('CortexBrowser', () => {
 				: Object.defineProperty(navigator, 'deviceMemory', descriptor))
 		}
 	})
+
+	it('respects configurable floor, skips when residency.measure().within is false with unknown deviceMemory, guards control.stage === type, and drains in-flight calls on release', async () => {
+		const counts = { inspect: 0, destroy: 0 }
+		const order: string[] = []
+		const emitter = new Emitter<BrowserProbeEventMap>()
+		const descriptor = Object.getOwnPropertyDescriptor(navigator, 'deviceMemory')
+		Object.defineProperty(navigator, 'deviceMemory', {
+			configurable: true,
+			value: 6,
+		})
+		const floorRuntime = createCortexBrowser({
+			database: { name: 'cortex-floor-db' },
+			probe: {
+				floor: 8,
+				idle: 5_000,
+				instance: {
+					emitter,
+					toolchain: { typescript: '6.0.3' },
+					project: { path: 'demo', digest: 'abc' },
+					start: async () => undefined,
+					inspect: async () => ({ stage: 'type', elapsed: 1, issues: [] }),
+					prove: async () => ({
+						id: 'v-f',
+						digest: 'd-f',
+						toolchain: { typescript: '6.0.3' },
+						project: { path: 'demo', digest: 'abc' },
+						case: [],
+						control: [],
+						elapsed: 0,
+					}),
+					destroy: async () => undefined,
+				},
+				worker: {
+					compiler: { url: '/vendor/typescript.js' },
+					library: { url: '/vendor/libs.json' },
+				},
+			},
+			cortex: {
+				provider: {
+					id: 'stub-provider',
+					name: 'Stub',
+					model: 'stub-1',
+					generate: async () => ({ content: 'ok' }),
+					stream: async function* () {
+						yield { channel: 'content', text: 'ok' }
+						return { content: 'ok' }
+					},
+				},
+			},
+		})
+		try {
+			const skipped = await floorRuntime.inspect([{ path: 'a.ts', text: 'export const A = 1' }])
+			expect(skipped.issues[0]?.origin).toBe('instrument')
+			expect(skipped.issues[0]?.message).toContain('8 GB')
+		} finally {
+			await floorRuntime.destroy()
+		}
+
+		Object.defineProperty(navigator, 'deviceMemory', {
+			configurable: true,
+			value: undefined,
+		})
+		const residencyRuntime = createCortexBrowser({
+			database: { name: 'cortex-residency-skip-db' },
+			residency: {
+				mode: 'chat',
+				budget: createBudget<number>({ max: 100, consumer: (n) => n }),
+				measure: async () => ({
+					total: 150,
+					gpu: 100,
+					host: 50,
+					worker: 0,
+					budget: 100,
+					within: false,
+				}),
+				enter: async () => undefined,
+			},
+			probe: {
+				idle: 5_000,
+				instance: {
+					emitter,
+					toolchain: { typescript: '6.0.3' },
+					project: { path: 'demo', digest: 'abc' },
+					start: async () => undefined,
+					inspect: async () => ({ stage: 'type', elapsed: 1, issues: [] }),
+					prove: async () => ({
+						id: 'v-r',
+						digest: 'd-r',
+						toolchain: { typescript: '6.0.3' },
+						project: { path: 'demo', digest: 'abc' },
+						case: [],
+						control: [],
+						elapsed: 0,
+					}),
+					destroy: async () => undefined,
+				},
+				worker: {
+					compiler: { url: '/vendor/typescript.js' },
+					library: { url: '/vendor/libs.json' },
+				},
+			},
+			cortex: {
+				provider: {
+					id: 'stub-provider',
+					name: 'Stub',
+					model: 'stub-1',
+					generate: async () => ({ content: 'ok' }),
+					stream: async function* () {
+						yield { channel: 'content', text: 'ok' }
+						return { content: 'ok' }
+					},
+				},
+			},
+		})
+		try {
+			const resSkip = await residencyRuntime.inspect([{ path: 'a.ts', text: 'export const A = 1' }])
+			expect(resSkip.issues[0]?.origin).toBe('instrument')
+			expect(resSkip.issues[0]?.message).toContain('residency')
+		} finally {
+			await residencyRuntime.destroy()
+		}
+
+		const drainBarrier: { entered?: () => void } = {}
+		const drainEntered = new Promise<void>((resolve) => {
+			drainBarrier.entered = resolve
+		})
+		const drainRuntime = createCortexBrowser({
+			database: { name: 'cortex-drain-db' },
+			probe: {
+				idle: 5_000,
+				instance: {
+					emitter,
+					toolchain: { typescript: '6.0.3' },
+					project: { path: 'demo', digest: 'abc' },
+					start: async () => undefined,
+					inspect: async () => {
+						counts.inspect += 1
+						order.push('inspect-start')
+						drainBarrier.entered?.()
+						await waitForDelay(50)
+						order.push('inspect-end')
+						return { stage: 'type', elapsed: 50, issues: [] }
+					},
+					prove: async () => ({
+						id: 'v-d',
+						digest: 'd-d',
+						toolchain: { typescript: '6.0.3' },
+						project: { path: 'demo', digest: 'abc' },
+						case: [],
+						control: [],
+						elapsed: 0,
+					}),
+					destroy: async () => {
+						counts.destroy += 1
+						order.push('destroy')
+					},
+				},
+				worker: {
+					compiler: { url: '/vendor/typescript.js' },
+					library: { url: '/vendor/libs.json' },
+				},
+			},
+			cortex: {
+				provider: {
+					id: 'stub-provider',
+					name: 'Stub',
+					model: 'stub-1',
+					generate: async () => ({ content: 'ok' }),
+					stream: async function* () {
+						yield { channel: 'content', text: 'ok' }
+						return { content: 'ok' }
+					},
+				},
+			},
+		})
+		try {
+			const inflight = drainRuntime.inspect([{ path: 'a.ts', text: 'export const A = 1' }])
+			await drainEntered
+			const releaseTask = drainRuntime.release()
+			await Promise.all([inflight, releaseTask])
+			expect(counts).toStrictEqual({ inspect: 1, destroy: 1 })
+			expect(order).toStrictEqual(['inspect-start', 'inspect-end', 'destroy'])
+			await expect(
+				drainRuntime.cortex.generate({
+					conversation: createConversation({ id: 'c' }),
+					request: { id: 'm1', role: 'user', content: 'hi' },
+					system: 's',
+					claim: {
+						case: { files: [] },
+						control: { files: [], stage: 'lint', reason: 'wrong stage' },
+					},
+				}),
+			).rejects.toMatchObject({ code: 'ARGUMENT' })
+		} finally {
+			await drainRuntime.destroy()
+			void (descriptor === undefined
+				? Reflect.deleteProperty(navigator, 'deviceMemory')
+				: Object.defineProperty(navigator, 'deviceMemory', descriptor))
+		}
+	})
+
+	it('leaves zero live abort listeners across inspect and prove on settle and abort', async () => {
+		const emitter = new Emitter<BrowserProbeEventMap>()
+		const runtime = createCortexBrowser({
+			database: { name: 'cortex-signal-db' },
+			probe: {
+				idle: 5_000,
+				instance: {
+					emitter,
+					toolchain: { typescript: '6.0.3' },
+					project: { path: 'demo', digest: 'abc' },
+					start: async () => undefined,
+					inspect: async () => ({ stage: 'type', elapsed: 1, issues: [] }),
+					prove: async () => ({
+						id: 'v-sig',
+						digest: 'd-sig',
+						toolchain: { typescript: '6.0.3' },
+						project: { path: 'demo', digest: 'abc' },
+						case: [{ stage: 'type', elapsed: 1, issues: [] }],
+						control: [{ stage: 'type', elapsed: 1, issues: [] }],
+						elapsed: 2,
+					}),
+					destroy: async () => undefined,
+				},
+				worker: {
+					compiler: { url: '/vendor/typescript.js' },
+					library: { url: '/vendor/libs.json' },
+				},
+			},
+			cortex: {
+				provider: {
+					id: 'stub-provider',
+					name: 'Stub',
+					model: 'stub-1',
+					generate: async () => ({ content: 'ok' }),
+					stream: async function* () {
+						yield { channel: 'content', text: 'ok' }
+						return { content: 'ok' }
+					},
+				},
+			},
+		})
+		try {
+			const claim: BrowserClaim = {
+				case: { files: [{ path: 'a.ts', text: 'export const A = 1\n' }] },
+				control: {
+					files: [{ path: 'a.ts', text: "export const A: number = 'no'\n" }],
+					stage: 'type',
+					reason: 'mismatch',
+				},
+			}
+			const inspectSettle = createSignal()
+			await runtime.inspect([{ path: 'a.ts', text: 'export const A = 1\n' }], {
+				signal: inspectSettle.signal,
+			})
+			expect(inspectSettle.count).toBe(0)
+
+			const proveSettle = createSignal()
+			await runtime.prove(claim, { signal: proveSettle.signal })
+			expect(proveSettle.count).toBe(0)
+
+			const inspectAbort = createSignal()
+			inspectAbort.controller.abort('stop-inspect')
+			await expect(runtime.inspect([], { signal: inspectAbort.signal })).rejects.toMatchObject({
+				code: 'ABORT',
+			})
+			expect(inspectAbort.count).toBe(0)
+
+			const proveAbort = createSignal()
+			proveAbort.controller.abort('stop-prove')
+			await expect(runtime.prove(claim, { signal: proveAbort.signal })).rejects.toMatchObject({
+				code: 'ABORT',
+			})
+			expect(proveAbort.count).toBe(0)
+		} finally {
+			await runtime.destroy()
+		}
+	})
+
+	it('makes repeated release and destroy idempotent without double teardown', async () => {
+		const counts = { destroy: 0 }
+		const emitter = new Emitter<BrowserProbeEventMap>()
+		const runtime = createCortexBrowser({
+			database: { name: 'cortex-idem-db' },
+			probe: {
+				idle: 5_000,
+				instance: {
+					emitter,
+					toolchain: { typescript: '6.0.3' },
+					project: { path: 'demo', digest: 'abc' },
+					start: async () => undefined,
+					inspect: async () => ({ stage: 'type', elapsed: 1, issues: [] }),
+					prove: async () => ({
+						id: 'v-idem',
+						digest: 'd-idem',
+						toolchain: { typescript: '6.0.3' },
+						project: { path: 'demo', digest: 'abc' },
+						case: [],
+						control: [],
+						elapsed: 0,
+					}),
+					destroy: async () => {
+						counts.destroy += 1
+					},
+				},
+				worker: {
+					compiler: { url: '/vendor/typescript.js' },
+					library: { url: '/vendor/libs.json' },
+				},
+			},
+			cortex: {
+				provider: {
+					id: 'stub-provider',
+					name: 'Stub',
+					model: 'stub-1',
+					generate: async () => ({ content: 'ok' }),
+					stream: async function* () {
+						yield { channel: 'content', text: 'ok' }
+						return { content: 'ok' }
+					},
+				},
+			},
+		})
+		await runtime.inspect([{ path: 'a.ts', text: 'export const A = 1\n' }])
+		await Promise.all([runtime.release(), runtime.release()])
+		await Promise.all([runtime.destroy(), runtime.destroy()])
+		await runtime.release()
+		await runtime.destroy()
+		expect(counts.destroy).toBe(1)
+		await expect(runtime.inspect([])).rejects.toMatchObject({ code: 'DESTROYED' })
+		await expect(
+			runtime.prove({
+				case: { files: [] },
+				control: { files: [], stage: 'type', reason: 'after destroy' },
+			}),
+		).rejects.toMatchObject({ code: 'DESTROYED' })
+	})
+
+	it.for([
+		{ key: 'idle', value: Number.NaN },
+		{ key: 'idle', value: Number.POSITIVE_INFINITY },
+		{ key: 'idle', value: Number.NEGATIVE_INFINITY },
+		{ key: 'idle', value: -0 },
+		{ key: 'idle', value: -1 },
+		{ key: 'floor', value: Number.NaN },
+		{ key: 'floor', value: Number.POSITIVE_INFINITY },
+		{ key: 'floor', value: Number.NEGATIVE_INFINITY },
+		{ key: 'floor', value: -0 },
+		{ key: 'floor', value: -1 },
+	])('rejects invalid probe option $key=$value with CortexError ARGUMENT', ({ key, value }) => {
+		const thrown = captureError(() =>
+			createCortexBrowser({
+				database: { name: 'cortex-bad-num-db' },
+				probe: {
+					[key]: value,
+					worker: {
+						compiler: { url: '/vendor/typescript.js' },
+						library: { url: '/vendor/libs.json' },
+					},
+				},
+				cortex: {
+					provider: {
+						id: 'stub-provider',
+						name: 'Stub',
+						model: 'stub-1',
+						generate: async () => ({ content: 'ok' }),
+						stream: async function* () {
+							yield { channel: 'content', text: 'ok' }
+							return { content: 'ok' }
+						},
+					},
+				},
+			}),
+		)
+		expect(isCortexError(thrown)).toBe(true)
+		expect(thrown).toMatchObject({ code: 'ARGUMENT' })
+	})
+
+	it.for(['lint', 'test', ''])(
+		'refuses non-type control.stage %j through cortex probe port',
+		async (stage) => {
+			const runtime = createCortexBrowser({
+				database: { name: 'cortex-stage-refusal-db' },
+				probe: {
+					idle: 5_000,
+					worker: {
+						compiler: { url: '/vendor/typescript.js' },
+						library: { url: '/vendor/libs.json' },
+					},
+				},
+				cortex: {
+					provider: {
+						id: 'stub-provider',
+						name: 'Stub',
+						model: 'stub-1',
+						generate: async () => ({ content: 'ok' }),
+						stream: async function* () {
+							yield { channel: 'content', text: 'ok' }
+							return { content: 'ok' }
+						},
+					},
+				},
+			})
+			try {
+				await expect(
+					runtime.cortex.generate({
+						conversation: createConversation({ id: 'stage-guard' }),
+						request: { id: 'm1', role: 'user', content: 'check' },
+						system: 's',
+						claim: {
+							case: { files: [] },
+							control: { files: [], stage, reason: 'invalid stage' },
+						},
+					}),
+				).rejects.toMatchObject({ code: 'ARGUMENT' })
+			} finally {
+				await runtime.destroy()
+			}
+		},
+	)
 })

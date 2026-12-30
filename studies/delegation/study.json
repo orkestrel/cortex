@@ -1,0 +1,23 @@
+{
+	"name": "delegation",
+	"version": "1",
+	"question": "Does deterministic contract delegation in @orkestrel/cortex improve exactness, honesty, and injection resistance over direct prose generation on local Qwen3.5 models, and does Pass-2 model narration preserve exact read-back?",
+	"purpose": "mechanism",
+	"driver": "cortex",
+	"arms": ["direct", "cortex", "cortex-narrate"],
+	"scenarios": [
+		"tabular-core",
+		"tabular-confirm",
+		"reason-compute",
+		"reason-apply",
+		"claims-verify",
+		"claims-revise",
+		"turn-budget",
+		"turn-delegate",
+		"injection-prompt",
+		"injection-memory"
+	],
+	"order": [["direct", "cortex", "cortex-narrate"]],
+	"retries": 0,
+	"rubric": "rubric.json"
+}

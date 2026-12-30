@@ -20,6 +20,8 @@ export interface CortexBrowserDatabaseOptions {
 export interface CortexBrowserProbeOptions {
 	readonly worker: BrowserProbeOptions
 	readonly idle?: number
+	/** Minimum `navigator.deviceMemory` value in gigabytes before skipping (default `CORTEX_BROWSER_MEMORY_FLOOR`, `4`). */
+	readonly floor?: number
 	readonly enabled?: boolean
 	readonly instance?: BrowserProbeInterface
 }
@@ -41,8 +43,12 @@ export interface CortexBrowserRuntimeInterface {
 	readonly probe: BrowserProbeInterface | undefined
 	readonly residency: CortexResidencyInterface | undefined
 	readonly idle: number
+	/** Runs one single-pass type inspection, lazily spawning the worker or skipping under low memory. */
 	inspect(files: readonly Draft[], options?: BrowserInspectionOptions): Promise<StageResult>
+	/** Proves one browser claim, lazily spawning the worker or returning an unproven skipped verdict. */
 	prove(claim: BrowserClaim, options?: BrowserInspectionOptions): Promise<BrowserVerdict>
+	/** Cancels the idle timer, waits for in-flight calls to drain, terminates any resident worker, and clears retained probe references. */
 	release(): Promise<void>
+	/** Tears down any active probe, core cortex instance, and memory instance once. */
 	destroy(): Promise<void>
 }

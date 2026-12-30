@@ -247,21 +247,6 @@ export function srcBrowser(override?: UserConfig): UserConfig {
 	return mergeOverride(project, override)
 }
 
-export function setup(override?: UserConfig): UserConfig {
-	const project: UserConfig = {
-		resolve,
-		test: {
-			name: { label: 'setup', color: 'green' },
-			include: ['tests/setup*.test.ts'],
-			exclude: ['tests/setupBrowser.test.ts', 'tests/setupStyles.test.ts'],
-			setupFiles: ['./tests/setup.ts'],
-			environment: 'node',
-			browser: { enabled: false },
-		},
-	}
-	return mergeOverride(project, override)
-}
-
 export function policy(override?: UserConfig): UserConfig {
 	const project: UserConfig = {
 		resolve,
@@ -294,12 +279,99 @@ export function config(override?: UserConfig): UserConfig {
 	return mergeOverride(project, override)
 }
 
+export function setup(override?: UserConfig): UserConfig {
+	const project: UserConfig = {
+		resolve,
+		test: {
+			name: { label: 'setup', color: 'white' },
+			include: ['tests/setup*.test.ts'],
+			exclude: ['tests/setupBrowser.test.ts', 'tests/setupStyles.test.ts'],
+			setupFiles: ['./tests/setup.ts'],
+			pool: 'threads',
+			isolate: false,
+			environment: 'node',
+			browser: { enabled: false },
+		},
+	}
+	return mergeOverride(project, override)
+}
+
+export function setupBrowser(override?: UserConfig): UserConfig {
+	const project: UserConfig = {
+		resolve,
+		optimizeDeps,
+		test: {
+			name: { label: 'setup:browser', color: 'blue' },
+			include: ['tests/setupBrowser.test.ts', 'tests/setupStyles.test.ts'],
+			setupFiles: ['./tests/setup.ts', './tests/setupBrowser.ts'],
+			browser: {
+				enabled: true,
+				provider: playwright(browserOptions),
+				commands,
+				screenshotDirectory: screenshots,
+				instances: [{ browser: 'chromium', headless: true }],
+			},
+		},
+	}
+	return mergeOverride(project, override)
+}
+
+export function guides(override?: UserConfig): UserConfig {
+	const project: UserConfig = {
+		resolve,
+		test: {
+			name: { label: 'guides', color: 'green' },
+			include: ['tests/guides.test.ts'],
+			exclude: ['tests/src/**/*.test.ts', 'tests/app/**/*.test.ts', 'tests/setup.test.ts'],
+			setupFiles: ['./tests/setup.ts'],
+			environment: 'node',
+			browser: { enabled: false },
+		},
+	}
+	return mergeOverride(project, override)
+}
+
+// The laws this package states about its own real tree.
+// Standalone Node proof; reads the tree without a build, install, or service.
+export function tree(override?: UserConfig): UserConfig {
+	const project: UserConfig = {
+		resolve,
+		test: {
+			name: { label: 'tree', color: 'magenta' },
+			include: ['tests/tree.test.ts'],
+			setupFiles: ['./tests/setup.ts', './tests/setupServer.ts'],
+			pool: 'threads',
+			isolate: false,
+			environment: 'node',
+			browser: { enabled: false },
+		},
+	}
+	return mergeOverride(project, override)
+}
+
 export function distribution(override?: UserConfig): UserConfig {
 	const project: UserConfig = {
 		resolve,
 		test: {
 			name: { label: 'distribution', color: 'cyan' },
 			include: ['tests/distribution.test.ts'],
+			setupFiles: ['./tests/setup.ts'],
+			environment: 'node',
+			testTimeout: 120_000,
+			hookTimeout: 120_000,
+			fileParallelism: false,
+			sequence: { groupOrder: 1 },
+		},
+	}
+	return mergeOverride(project, override)
+}
+
+export function studies(override?: UserConfig): UserConfig {
+	const project: UserConfig = {
+		resolve,
+		test: {
+			name: { label: 'studies', color: 'cyan' },
+			include: ['tests/studies/**/*.test.ts'],
 			setupFiles: ['./tests/setup.ts'],
 			environment: 'node',
 			testTimeout: 120_000,
@@ -370,6 +442,19 @@ export default defineConfig({
 	test: {
 		// Keep off: Vitest fsModuleCache misses --no-save installs; saves under 7% (2026-12-05).
 		fsModuleCache: false,
-		projects: [srcCore, srcBrowser, setup, policy, config, distribution, probe, benchBrowser],
+		projects: [
+			srcCore,
+			srcBrowser,
+			policy,
+			config,
+			setup,
+			setupBrowser,
+			guides,
+			tree,
+			distribution,
+			studies,
+			probe,
+			benchBrowser,
+		],
 	},
 })

@@ -1,23 +1,27 @@
 import { createAbort, isAbortSignal, linkSignal } from '@orkestrel/abort'
 import type { AbortInterface } from '@orkestrel/abort'
-import { estimateTokens } from '@orkestrel/agent'
+import { estimateTokens, isProviderAbortError } from '@orkestrel/agent'
 import type {
+	ChoiceQuestion,
 	JudgeInterface,
-	ProviderDelta,
+	Message,
 	ProviderInterface,
 	ProviderResult,
 } from '@orkestrel/agent'
-import { isBudget } from '@orkestrel/budget'
+import { createTokenMeter, isBudget } from '@orkestrel/budget'
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import {
 	defaultOption,
+	isArray,
 	isBoolean,
-	isFiniteNumber,
 	isFunction,
+	isNonNegativeInteger,
+	isNonNegativeNumber,
 	isObject,
 	isRecord,
 	isString,
 	optionalOption,
+	parseJSON,
 	pickDefined,
 	requiredOption,
 	resolveOptionFields,
@@ -26,71 +30,101 @@ import { Emitter } from '@orkestrel/emitter'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type { IntakeInterface } from '@orkestrel/intake'
 import { createNarrator } from '@orkestrel/interpret'
-import type { NarratorInterface } from '@orkestrel/interpret'
+import type { InterpretInterface, Interpretation, NarratorInterface } from '@orkestrel/interpret'
 import type { MemoryCommitResult, MemoryForgetOptions, MemoryInterface } from '@orkestrel/memory'
 import type { Draft, StageResult } from '@orkestrel/probe'
+import { createProgramManager } from '@orkestrel/program'
+import type { ProgramManagerInterface } from '@orkestrel/program'
 import {
 	createDeductiveReasoner,
 	createLogicalReasoner,
 	createQuantitativeReasoner,
 	createReason,
 	createSymbolicReasoner,
-	projectResult,
-	resultContract,
 } from '@orkestrel/reason'
 import type { Definition, ReasonInterface, ReasonResult } from '@orkestrel/reason'
 import { createToolManager } from '@orkestrel/tool'
-import type { ToolManagerInterface } from '@orkestrel/tool'
-import type { WorkflowOptions } from '@orkestrel/workflow'
+import type { ToolManagerInterface, ToolResult } from '@orkestrel/tool'
+import type {
+	WorkflowResult,
+	WorkflowRunOptions,
+	WorkflowRunnerInterface,
+} from '@orkestrel/workflow'
 import {
+	CORTEX_BASE_CUE_PATTERN,
 	CORTEX_CONTRACTS,
+	CORTEX_DEFAULT_CAPACITY,
+	CORTEX_DEFAULT_ROUTE_FLOOR,
+	CORTEX_DEFAULT_TURNS,
+	CORTEX_ESCALATION_FLOOR,
 	CORTEX_FIX_LIMIT,
 	CORTEX_HISTORY_BLOCK,
+	CORTEX_HOLD_CUE_PATTERN,
+	CORTEX_NUMERIC_POLICY_PATTERN,
 	CORTEX_PREFIX_LIMIT,
+	CORTEX_REASON_BRANCH_SCHEMAS,
 	CORTEX_RECALL_LIMIT,
+	CORTEX_ROUTE_QUESTION,
+	CORTEX_SCHEMAS,
 } from '../constants.js'
 import { CortexDispatcher } from '../dispatchers/CortexDispatcher.js'
-import { CortexError, refuseCortexOption } from '../errors.js'
+import { CortexError, isCortexError, refuseCortexOption } from '../errors.js'
 import { createCortexIntake } from '../factories.js'
 import {
 	buildPrefixMessages,
-	buildReasonPlan,
 	computePrefixDigest,
+	evaluateClaimGround,
+	executeReasonPlan,
+	extractCodeDrafts,
+	formatToolContent,
+	mergeCodeDrafts,
+	mergeUsage,
+	prepareClaimCommit,
 	renderReasonAccount,
-	scanOperandCensus,
 	scanReadbackText,
 	scanThoughtChannel,
+	settleClaimRevision,
 } from '../helpers.js'
 import { CortexRecallBridge } from '../recalls/CortexRecallBridge.js'
 import type {
+	CortexAdapterMap,
+	CortexAdmitted,
 	CortexContractKey,
-	CortexContractPayload,
 	CortexContractResult,
+	CortexDefinitionRegistry,
 	CortexEventMap,
 	CortexInterface,
 	CortexMode,
+	CortexNarrateMode,
 	CortexOptions,
+	CortexPassRecord,
+	CortexPassRole,
 	CortexPrefixOptions,
+	CortexProbeClaim,
 	CortexProbePortInterface,
+	CortexProbeVerdict,
 	CortexReadbackReport,
-	CortexReasonPayload,
-	CortexReasonResult,
 	CortexRecallResult,
 	CortexResidencyInterface,
 	CortexRouteDecision,
 	CortexStage,
 	CortexStageRecord,
 	CortexState,
+	CortexTargetRegistry,
 	CortexTurnEvent,
 	CortexTurnInput,
 	CortexTurnOptions,
 	CortexTurnResult,
+	CortexTurnRoute,
+	CortexWorkflowRegistry,
 } from '../types.js'
 import {
 	isCortexContractKey,
 	isCortexMode,
+	isCortexNarrateMode,
 	isCortexProbePort,
 	isCortexResidency,
+	isCortexTurnRoute,
 } from '../validators.js'
 
 /**
@@ -98,10 +132,10 @@ import {
  *
  * @remarks
  * Executes `intake -> route -> recall -> interpret -> generate -> prove -> narrate -> file`
- * with prefix-stable message assembly, closed deterministic contract dispatch, bounded probe
- * repair (`fix@3`), narrator read-back fallback to `renderAccount`, and atomic memory filing.
- * Multi-claim `revise` turns requiring an explicit grounded `episode` id execute through
- * `CortexDispatcher.execute('claims', payload, { episode })`.
+ * with single-turn concurrency protection, live delta streaming, `CORTEX_ROUTE_QUESTION` routing,
+ * closed deterministic dispatch (including `@orkestrel/program` `kind: 'apply'` and
+ * `@orkestrel/workflow` `route: 'delegate'`), bounded probe inspection and repair (`fix@3`),
+ * default deterministic narration (`narrate: 'deterministic'`), and atomic episode filing.
  *
  * @example
  * ```ts
@@ -118,19 +152,35 @@ export class Cortex implements CortexInterface {
 	readonly #judge: JudgeInterface | undefined
 	readonly #memory: MemoryInterface
 	readonly #intake: IntakeInterface
+	readonly #ownsIntake: boolean
+	readonly #interpret: InterpretInterface | undefined
+	readonly #programs: ProgramManagerInterface
+	readonly #ownsPrograms: boolean
 	readonly #reason: ReasonInterface
 	readonly #narrator: NarratorInterface
 	readonly #tools: ToolManagerInterface
+	readonly #ownsTools: boolean
+	readonly #runner: WorkflowRunnerInterface | undefined
+	readonly #workflows: CortexWorkflowRegistry | undefined
+	readonly #registry: CortexDefinitionRegistry | undefined
+	readonly #targets: CortexTargetRegistry | undefined
 	readonly #residency: CortexResidencyInterface | undefined
 	readonly #probe: CortexProbePortInterface | undefined
 	readonly #budget: BudgetInterface<TokenUsage> | undefined
 	readonly #allowance: BudgetInterface<TokenUsage> | undefined
+	readonly #workflow: WorkflowRunOptions | undefined
+	readonly #adapters: CortexAdapterMap
+	readonly #narrate: CortexNarrateMode
+	readonly #floor: number
+	readonly #turns: number
+	readonly #question: ChoiceQuestion
 	readonly #prefix: CortexPrefixOptions
 	readonly #strict: boolean
 	readonly #fix: number
 	readonly #dispatcher: CortexDispatcher
 	readonly #bridge: CortexRecallBridge
 	readonly #active = new Set<AbortController>()
+	#lastInterpret: Interpretation | undefined
 	#mode: CortexMode
 	#state: CortexState = 'idle'
 
@@ -159,6 +209,14 @@ export class Cortex implements CortexInterface {
 					(value: unknown): value is IntakeInterface =>
 						isObject(value) && isFunction(Reflect.get(value, 'admit')),
 				),
+				interpret: optionalOption(
+					(value: unknown): value is InterpretInterface =>
+						isObject(value) && isFunction(Reflect.get(value, 'interpret')),
+				),
+				programs: optionalOption(
+					(value: unknown): value is ProgramManagerInterface =>
+						isObject(value) && isFunction(Reflect.get(value, 'program')),
+				),
 				reason: optionalOption(
 					(value: unknown): value is ReasonInterface =>
 						isObject(value) && isFunction(Reflect.get(value, 'reason')),
@@ -171,6 +229,17 @@ export class Cortex implements CortexInterface {
 					(value: unknown): value is ToolManagerInterface =>
 						isObject(value) && isFunction(Reflect.get(value, 'definitions')),
 				),
+				runner: optionalOption(
+					(value: unknown): value is WorkflowRunnerInterface =>
+						isObject(value) && isFunction(Reflect.get(value, 'execute')),
+				),
+				workflows: optionalOption(
+					(value: unknown): value is CortexWorkflowRegistry => value instanceof Map,
+				),
+				registry: optionalOption(
+					(value: unknown): value is CortexDefinitionRegistry => value instanceof Map,
+				),
+				targets: optionalOption((value: unknown): value is CortexTargetRegistry => isObject(value)),
 				residency: optionalOption(isCortexResidency),
 				probe: optionalOption(isCortexProbePort),
 				budget: optionalOption((value: unknown): value is BudgetInterface<TokenUsage> =>
@@ -179,13 +248,26 @@ export class Cortex implements CortexInterface {
 				allowance: optionalOption((value: unknown): value is BudgetInterface<TokenUsage> =>
 					isBudget(value),
 				),
-				workflow: optionalOption((value: unknown): value is WorkflowOptions => isRecord(value)),
+				workflow: optionalOption((value: unknown): value is WorkflowRunOptions => isRecord(value)),
+				adapters: optionalOption((value: unknown): value is CortexAdapterMap => isRecord(value)),
+				narrate: defaultOption(isCortexNarrateMode, 'deterministic'),
+				floor: defaultOption(
+					(value: unknown): value is number => isNonNegativeNumber(value) && value <= 1,
+					CORTEX_DEFAULT_ROUTE_FLOOR,
+				),
+				turns: defaultOption(
+					(value: unknown): value is number => isNonNegativeInteger(value) && value >= 1,
+					CORTEX_DEFAULT_TURNS,
+				),
+				question: optionalOption(
+					(value: unknown): value is ChoiceQuestion =>
+						isRecord(value) && Reflect.get(value, 'form') === 'choice',
+				),
 				prefix: optionalOption((value: unknown): value is CortexPrefixOptions => isRecord(value)),
 				signal: optionalOption(isAbortSignal),
 				strict: defaultOption(isBoolean, true),
-				limit: optionalOption(isFiniteNumber),
 				fix: defaultOption(
-					(value: unknown): value is number => isFiniteNumber(value) && value >= 0,
+					(value: unknown): value is number => isNonNegativeInteger(value) && value >= 1,
 					CORTEX_FIX_LIMIT,
 				),
 			},
@@ -203,7 +285,11 @@ export class Cortex implements CortexInterface {
 		this.#provider = resolved.provider
 		this.#judge = resolved.judge
 		this.#memory = resolved.memory
+		this.#ownsIntake = resolved.intake === undefined
 		this.#intake = resolved.intake ?? createCortexIntake()
+		this.#interpret = resolved.interpret
+		this.#ownsPrograms = resolved.programs === undefined
+		this.#programs = resolved.programs ?? createProgramManager()
 		this.#reason =
 			resolved.reason ??
 			createReason({
@@ -215,15 +301,27 @@ export class Cortex implements CortexInterface {
 				],
 			})
 		this.#narrator = resolved.narrator ?? createNarrator()
+		this.#ownsTools = resolved.tools === undefined
 		this.#tools = resolved.tools ?? createToolManager()
+		this.#runner = resolved.runner
+		this.#workflows = resolved.workflows
+		this.#registry = resolved.registry
+		this.#targets = resolved.targets
 		this.#residency = resolved.residency
 		this.#probe = resolved.probe
 		this.#budget = resolved.budget
 		this.#allowance = resolved.allowance
+		this.#workflow = resolved.workflow
+		this.#adapters = resolved.adapters ?? {}
+		this.#narrate = resolved.narrate
+		this.#floor = resolved.floor
+		this.#turns = resolved.turns
+		this.#question = resolved.question ?? CORTEX_ROUTE_QUESTION
 		this.#prefix = {
 			limit: resolved.prefix?.limit ?? CORTEX_PREFIX_LIMIT,
 			recall: resolved.prefix?.recall ?? CORTEX_RECALL_LIMIT,
 			block: resolved.prefix?.block ?? CORTEX_HISTORY_BLOCK,
+			capacity: resolved.prefix?.capacity ?? CORTEX_DEFAULT_CAPACITY,
 			...(resolved.prefix?.budget !== undefined ? { budget: resolved.prefix.budget } : {}),
 		}
 		this.#strict = resolved.strict
@@ -231,9 +329,11 @@ export class Cortex implements CortexInterface {
 		this.#mode = resolved.residency?.mode ?? 'chat'
 		this.#dispatcher = new CortexDispatcher({
 			intake: this.#intake,
+			programs: this.#programs,
 			reason: this.#reason,
 			narrator: this.#narrator,
 			memory: this.#memory,
+			...(this.#targets !== undefined ? { targets: this.#targets } : {}),
 		})
 		this.#bridge = new CortexRecallBridge(this.#memory)
 	}
@@ -262,6 +362,14 @@ export class Cortex implements CortexInterface {
 		return this.#intake
 	}
 
+	get interpret(): InterpretInterface | undefined {
+		return this.#interpret
+	}
+
+	get programs(): ProgramManagerInterface {
+		return this.#programs
+	}
+
 	get reason(): ReasonInterface {
 		return this.#reason
 	}
@@ -274,10 +382,19 @@ export class Cortex implements CortexInterface {
 		return this.#tools
 	}
 
+	get runner(): WorkflowRunnerInterface | undefined {
+		return this.#runner
+	}
+
 	get residency(): CortexResidencyInterface | undefined {
 		return this.#residency
 	}
 
+	get schemas(): Readonly<Record<CortexContractKey, Readonly<Record<string, unknown>>>> {
+		return CORTEX_SCHEMAS
+	}
+
+	/** Executes one eight-stage cognitive turn and resolves with the final turn result. */
 	async generate(input: CortexTurnInput, options?: CortexTurnOptions): Promise<CortexTurnResult> {
 		const iterator = this.stream(input, options)
 		for (;;) {
@@ -286,11 +403,17 @@ export class Cortex implements CortexInterface {
 		}
 	}
 
+	/** Streams events for one eight-stage cognitive turn and returns the final turn result. */
 	async *stream(
 		input: CortexTurnInput,
 		options?: CortexTurnOptions,
 	): AsyncGenerator<CortexTurnEvent, CortexTurnResult> {
 		this.#assertOpen()
+		if (this.#active.size > 0) {
+			throw new CortexError('A cognitive turn is already active on this cortex instance.', {
+				code: 'CONCURRENCY',
+			})
+		}
 		if (options?.contract !== undefined && !isCortexContractKey(options.contract)) {
 			throw new CortexError(`Unsupported contract key ${String(options.contract)}.`, {
 				code: 'CONTRACT',
@@ -301,14 +424,43 @@ export class Cortex implements CortexInterface {
 				code: 'ARGUMENT',
 			})
 		}
+		if (options?.narrate !== undefined && !isCortexNarrateMode(options.narrate)) {
+			throw new CortexError(`Unsupported narrate mode ${String(options.narrate)}.`, {
+				code: 'ARGUMENT',
+			})
+		}
+		if (
+			options?.floor !== undefined &&
+			(!isNonNegativeNumber(options.floor) || options.floor > 1)
+		) {
+			throw new CortexError(`Invalid route floor ${String(options.floor)}.`, {
+				code: 'ARGUMENT',
+			})
+		}
+		if (
+			options?.turns !== undefined &&
+			(!isNonNegativeInteger(options.turns) || options.turns < 1)
+		) {
+			throw new CortexError(`Invalid turn limit ${String(options.turns)}.`, {
+				code: 'ARGUMENT',
+			})
+		}
+		if (options?.fix !== undefined && (!isNonNegativeInteger(options.fix) || options.fix < 1)) {
+			throw new CortexError(`Invalid fix limit ${String(options.fix)}.`, {
+				code: 'ARGUMENT',
+			})
+		}
 		const controller = new AbortController()
 		this.#active.add(controller)
 		this.#state = 'active'
 		const baseSignal = linkSignal(this.#abort.signal, options?.signal)
 		const turnSignal = linkSignal(baseSignal, controller.signal)
 		const stages: CortexStageRecord[] = []
+		const passes: CortexPassRecord[] = []
+		const toolResults: ToolResult[] = []
 		const errors: string[] = []
-		const startedAt = Date.now()
+		const startedAt = performance.now()
+		const episodeId = crypto.randomUUID()
 		const fallbackPrefix = {
 			id: `${input.conversation.id}:system`,
 			pinned: true,
@@ -317,31 +469,88 @@ export class Cortex implements CortexInterface {
 			evicted: 0,
 			recollections: [],
 		}
+		const tracker: {
+			swapped: boolean
+			routeDecision: CortexRouteDecision | undefined
+			dispatch: CortexContractResult | undefined
+			totalUsage: TokenUsage | undefined
+			workflowOutcome: WorkflowResult | undefined
+			proven: boolean | undefined
+			verdict: CortexProbeVerdict | undefined
+			partial: boolean
+			admissionFailed: boolean
+			moduleDrafts: readonly Draft[]
+			content: string
+			thought: string | undefined
+		} = {
+			swapped: false,
+			routeDecision: undefined,
+			dispatch: undefined,
+			totalUsage: undefined,
+			workflowOutcome: undefined,
+			proven: undefined,
+			verdict: undefined,
+			partial: false,
+			admissionFailed: false,
+			moduleDrafts: [],
+			content: '',
+			thought: undefined,
+		}
 		try {
+			this.#appendUserRequest(input)
 			this.#emitter.emit('turn', input)
-			// Stage 1: intake
-			const intakeStart = Date.now()
-			const admitted = this.#admitStageOne(input.request.content, options?.contract)
+
+			// Stage 1: intake (route-only for user input; never executed as model payload)
+			const intakeStart = performance.now()
+			const stageOne = this.#dispatcher.admit(input.request.content, options?.contract)
+			const turnHint = stageOne?.key === 'turn' ? stageOne : undefined
 			const intakeRecord = this.#recordStage(
 				'intake',
 				'completed',
 				intakeStart,
-				admitted !== undefined ? admitted.key : 'prose',
+				turnHint !== undefined ? 'turn' : 'prose',
 			)
 			stages.push(intakeRecord)
 			yield { phase: 'stage', record: intakeRecord }
 
 			// Stage 2: route
-			const routeStart = Date.now()
-			const routed = await this.#resolveRoute(input, options, admitted, turnSignal)
+			const routeStart = performance.now()
+			if (options?.mode !== undefined && this.#residency !== undefined && !tracker.swapped) {
+				await this.#enterResidency(options.mode, turnSignal)
+				tracker.swapped = true
+			}
+			const routed = await this.#resolveRoute(input, options, turnHint, turnSignal)
+			tracker.routeDecision = routed.decision
 			if (routed.dispatch !== undefined) yield { phase: 'dispatch', result: routed.dispatch }
 			this.#emitter.emit('route', routed.decision)
+			const activeContract = this.#resolveActiveContract(
+				routed.decision.route,
+				options?.contract ?? routed.contract,
+			)
+			const activeSchema =
+				options?.schema ??
+				(activeContract !== undefined ? CORTEX_SCHEMAS[activeContract] : undefined)
+			const activeAdapter = this.#resolveActiveAdapter(
+				routed.decision.route,
+				activeContract,
+				options?.adapter,
+			)
+			if (
+				!tracker.swapped &&
+				this.#residency !== undefined &&
+				activeAdapter !== undefined &&
+				this.mode === 'chat'
+			) {
+				await this.#enterResidency('switch', turnSignal)
+				tracker.swapped = true
+				await this.#enterResidency('chat', turnSignal)
+			}
 			const routeRecord = this.#recordStage('route', 'completed', routeStart, routed.decision.route)
 			stages.push(routeRecord)
 			yield { phase: 'stage', record: routeRecord }
 
 			// Stage 3: recall
-			const recallStart = Date.now()
+			const recallStart = performance.now()
 			const recall = await this.#runRecall(input, turnSignal)
 			const recallRecord = this.#recordStage(
 				'recall',
@@ -353,7 +562,13 @@ export class Cortex implements CortexInterface {
 			yield { phase: 'stage', record: recallRecord }
 
 			// Stage 4: interpret
-			const interpretStart = Date.now()
+			const interpretStart = performance.now()
+			if (this.#interpret !== undefined && !turnSignal.aborted) {
+				this.#lastInterpret = this.#interpret.interpret(
+					input.request.content,
+					this.#lastInterpret !== undefined ? { previous: this.#lastInterpret } : undefined,
+				)
+			}
 			const builtPrompt = buildPrefixMessages(
 				{
 					conversation: input.conversation,
@@ -372,95 +587,351 @@ export class Cortex implements CortexInterface {
 			stages.push(interpretRecord)
 			yield { phase: 'stage', record: interpretRecord }
 
-			// Stage 5: generate
-			const generateStart = Date.now()
-			const allowance = options?.allowance ?? this.#allowance
+			// Stage 5: generate (live unbuffered streaming + workflow delegation + tool loop)
+			const generateStart = performance.now()
 			const budget = options?.budget ?? this.#budget
-			const generated = turnSignal.aborted
-				? { content: '', thought: undefined, usage: undefined, partial: true }
-				: await this.#consumeGeneration(
-						builtPrompt.messages,
-						options,
+			const allowance = options?.allowance ?? this.#allowance
+			const maxTurns = options?.turns ?? this.#turns
+			const genState: { modelAdmitted: CortexAdmitted | undefined } = { modelAdmitted: undefined }
+			if (turnSignal.aborted) {
+				tracker.partial = true
+			} else if (
+				routed.decision.route === 'delegate' &&
+				routed.decision.admitted &&
+				routed.decision.decision !== 'defer'
+			) {
+				const delegated = await this.#runWorkflow(
+					input,
+					options,
+					routed.decision,
+					turnSignal,
+					budget,
+				)
+				tracker.workflowOutcome = delegated.workflow
+				if (delegated.content.length > 0) tracker.content = delegated.content
+				if (delegated.error !== undefined) errors.push(delegated.error)
+			} else {
+				const passRole: CortexPassRole = activeContract !== undefined ? 'plan' : 'direct'
+				const current: Message[] = [...builtPrompt.messages]
+				for (let step = 0; step <= maxTurns; step += 1) {
+					const role: CortexPassRole = step === 0 ? passRole : 'tool'
+					const passStart = performance.now()
+					const passState: {
+						firstDelta: number | undefined
+						result: ProviderResult | undefined
+						aborted: boolean
+					} = { firstDelta: undefined, result: undefined, aborted: false }
+					const meter =
+						allowance !== undefined
+							? createTokenMeter({ budget: allowance, estimator: estimateTokens })
+							: undefined
+					const genOptions = pickDefined({
+						think: options?.think,
+						adapter: activeAdapter,
+						schema: activeSchema,
+					})
+					const generator = this.#provider.stream(
+						current,
 						turnSignal,
-						budget,
-						allowance,
-						input,
-						admitted,
-						errors,
+						this.#tools.definitions(),
+						Object.keys(genOptions).length > 0 ? genOptions : undefined,
 					)
-			if (generated.deltas !== undefined) {
-				for (const delta of generated.deltas) yield { phase: 'delta', delta }
+					try {
+						for (;;) {
+							const next = await generator.next()
+							if (next.done) {
+								passState.result = next.value
+								break
+							}
+							if (passState.firstDelta === undefined) {
+								passState.firstDelta = performance.now() - passStart
+							}
+							yield { phase: 'delta', pass: passes.length, delta: next.value }
+							if (meter !== undefined && next.value.channel === 'content') {
+								meter.charge(next.value.text)
+								if (allowance?.exhausted === true) {
+									controller.abort('budget')
+									await generator.return({ content: '' }).catch(() => undefined)
+									throw new CortexError('Token allowance exhausted during generation.', {
+										code: 'BUDGET',
+									})
+								}
+							}
+						}
+					} catch (error) {
+						if (isProviderAbortError(error)) {
+							passState.result = error.partial
+							passState.aborted = true
+							tracker.partial = true
+						} else {
+							throw error
+						}
+					}
+					const passElapsed = Math.max(0, performance.now() - passStart)
+					const served = passState.result?.adapter
+					const passUsage = passState.result?.usage
+					if (passUsage !== undefined && budget !== undefined) budget.consume(passUsage)
+					tracker.totalUsage = mergeUsage(tracker.totalUsage, passUsage)
+					const passRecord: CortexPassRecord = {
+						index: passes.length,
+						role,
+						...(activeContract !== undefined ? { contract: activeContract } : {}),
+						...(activeAdapter !== undefined ? { adapter: activeAdapter } : {}),
+						...(served !== undefined ? { served } : {}),
+						...(passState.firstDelta !== undefined ? { first: passState.firstDelta } : {}),
+						elapsed: passElapsed,
+						...(passUsage !== undefined ? { usage: passUsage } : {}),
+					}
+					passes.push(passRecord)
+					yield { phase: 'pass', pass: passRecord }
+					tracker.content = passState.result?.content ?? ''
+					tracker.thought = passState.result?.thinking
+					if (passState.aborted || turnSignal.aborted) {
+						tracker.partial = true
+						break
+					}
+					const calls = passState.result?.tools
+					if (calls === undefined || calls.length === 0 || step >= maxTurns) break
+					current.push({
+						id: `${this.#id}:assistant:${String(step)}`,
+						role: 'assistant',
+						content: tracker.content,
+						calls,
+					})
+					for (const call of calls) {
+						yield { phase: 'call', call }
+						const result = await this.#tools.execute(call, { signal: turnSignal })
+						toolResults.push(result)
+						yield { phase: 'tool', call, result }
+						current.push({
+							id: `${this.#id}:tool:${call.id}`,
+							role: 'tool',
+							call: call.id,
+							content: formatToolContent(result),
+						})
+					}
+				}
+				genState.modelAdmitted = this.#admitFromOutput(tracker.content, activeContract)
+				if (genState.modelAdmitted !== undefined) {
+					yield {
+						phase: 'plan',
+						contract: genState.modelAdmitted.key,
+						payload: genState.modelAdmitted.payload,
+					}
+				} else if (activeContract !== undefined && !turnSignal.aborted && !tracker.partial) {
+					const reason =
+						parseJSON(tracker.content) === undefined
+							? `contract ${activeContract} output is not JSON`
+							: `contract ${activeContract} output failed admission`
+					errors.push(reason)
+					tracker.admissionFailed = true
+					tracker.content = `Cannot execute ${activeContract}: ${reason}.`
+				}
+				if (tracker.thought !== undefined && tracker.thought.length > 0) {
+					const thoughtCheck = scanThoughtChannel(
+						input.request.content,
+						tracker.thought,
+						genState.modelAdmitted?.key === 'reason' && 'kind' in genState.modelAdmitted.payload
+							? genState.modelAdmitted.payload
+							: undefined,
+					)
+					if (!thoughtCheck.passed) errors.push(...thoughtCheck.errors)
+				}
 			}
 			const generateRecord = this.#recordStage(
 				'generate',
-				generated.partial ? 'stopped' : 'completed',
+				tracker.partial ? 'stopped' : 'completed',
 				generateStart,
-				`${String(estimateTokens(generated.content))} tok`,
+				`${String(estimateTokens(tracker.content))} tok`,
 			)
 			stages.push(generateRecord)
 			yield { phase: 'stage', record: generateRecord }
 
-			// Stage 6: prove (executes reason once and shares settled outcome with narrate)
-			const proveStart = Date.now()
-			const modelPayload = admitted ?? this.#admitFromOutput(generated.content, options?.contract)
-			const proved = await this.#runContractDispatch(
-				modelPayload,
+			// Stage 6: prove (unified dispatcher / executeReasonPlan + 1 bounded reason retry + probe inspection & repair)
+			const proveStart = performance.now()
+			const initialProved = await this.#runContractDispatch(
+				genState.modelAdmitted,
 				routed.dispatch,
 				input,
+				episodeId,
 				turnSignal,
 			)
-			if (proved.dispatch !== undefined && proved.dispatch !== routed.dispatch) {
+			const proved =
+				initialProved.dispatch?.contract === 'reason' &&
+				initialProved.dispatch.category !== 'apply' &&
+				!initialProved.dispatch.passed &&
+				genState.modelAdmitted?.key === 'reason' &&
+				!turnSignal.aborted
+					? await this.#retryReasonDispatch({
+							category: initialProved.dispatch.category,
+							priorErrors: initialProved.dispatch.errors,
+							messages: builtPrompt.messages,
+							adapter: activeAdapter,
+							think: options?.think,
+							input,
+							episodeId,
+							signal: turnSignal,
+							passes,
+							budget,
+							fallback: initialProved,
+						})
+					: initialProved
+			tracker.dispatch = proved.dispatch
+			if (proved.dispatch !== undefined && proved.dispatch.errors.length > 0) {
+				errors.push(...proved.dispatch.errors)
+			}
+			if (proved.dispatch?.contract === 'turn' && proved.dispatch !== routed.dispatch) {
+				const turnDecision = proved.dispatch.decision
+				const floor = options?.floor ?? this.#floor
+				const failClosed: CortexRouteDecision =
+					(routed.headRoute === 'hold' && (routed.headScore ?? 0) >= floor) ||
+					turnDecision.route === 'hold'
+						? {
+								admitted: false,
+								route: 'hold',
+								decision: 'defer',
+								target:
+									turnDecision.route === 'hold' && turnDecision.target !== undefined
+										? turnDecision.target
+										: 'approval.gate',
+								escalated: true,
+								errors: turnDecision.errors,
+							}
+						: (routed.headRoute === 'clarify' && (routed.headScore ?? 0) >= floor) ||
+							  turnDecision.route === 'clarify'
+							? {
+									admitted: false,
+									route: 'clarify',
+									decision: 'defer',
+									escalated: true,
+									errors: turnDecision.errors,
+								}
+							: turnDecision
+				tracker.routeDecision = failClosed
+				if (
+					failClosed.route === 'delegate' &&
+					failClosed.admitted &&
+					failClosed.decision !== 'defer' &&
+					!turnSignal.aborted
+				) {
+					const delegated = await this.#runWorkflow(input, options, failClosed, turnSignal, budget)
+					tracker.workflowOutcome = delegated.workflow
+					if (delegated.content.length > 0) tracker.content = delegated.content
+					if (delegated.error !== undefined) errors.push(delegated.error)
+				}
+			}
+			if (
+				proved.dispatch !== undefined &&
+				proved.dispatch !== routed.dispatch &&
+				proved.claimPlan === undefined
+			) {
 				yield { phase: 'dispatch', result: proved.dispatch }
 			}
+			if (proved.dispatch?.contract === 'module') {
+				if (proved.dispatch.errors.length === 0 && proved.dispatch.drafts.ts.text.length > 0) {
+					tracker.moduleDrafts = [proved.dispatch.drafts.ts]
+				} else if (proved.dispatch.errors.length > 0) {
+					tracker.admissionFailed = true
+					tracker.content = `Cannot emit module ${proved.dispatch.module}: ${proved.dispatch.errors.join('; ')}.`
+				}
+			}
+			const probeDrafts =
+				input.files !== undefined && input.files.length > 0
+					? input.files
+					: tracker.moduleDrafts.length > 0
+						? tracker.moduleDrafts
+						: this.#probe !== undefined
+							? extractCodeDrafts(tracker.content)
+							: []
 			const probeOutcome =
-				input.files !== undefined && input.files.length > 0 && this.#probe !== undefined
-					? await this.#attemptProbe(
-							input.files,
-							builtPrompt.messages,
-							0,
-							Math.max(1, options?.fix ?? this.#fix),
-							turnSignal,
-							[],
-							undefined,
-						)
+				!turnSignal.aborted &&
+				this.#probe !== undefined &&
+				(probeDrafts.length > 0 || input.claim !== undefined)
+					? await this.#attemptProbe({
+							files: probeDrafts,
+							claim: input.claim,
+							messages: builtPrompt.messages,
+							attempt: 0,
+							limit: Math.max(1, options?.fix ?? this.#fix),
+							signal: turnSignal,
+							results: [],
+							latestContent: undefined,
+							passes,
+							budget,
+						})
 					: undefined
 			if (probeOutcome !== undefined) {
+				tracker.verdict = probeOutcome.verdict
+				tracker.proven = probeOutcome.proven
+				if (probeOutcome.content !== undefined) tracker.content = probeOutcome.content
+				tracker.totalUsage = mergeUsage(tracker.totalUsage, probeOutcome.usage)
 				errors.push(...probeOutcome.errors)
 				this.#emitter.emit('prove', probeOutcome.results)
+				yield {
+					phase: 'prove',
+					results: probeOutcome.results,
+					...(probeOutcome.verdict !== undefined ? { verdict: probeOutcome.verdict } : {}),
+				}
 			}
-			const provedContent = probeOutcome?.content ?? generated.content
+			const proveResults = probeOutcome?.results
 			const proveStatus =
-				proved.dispatch !== undefined || probeOutcome !== undefined ? 'completed' : 'skipped'
+				proved.dispatch !== undefined || proveResults !== undefined ? 'completed' : 'skipped'
 			const proveRecord = this.#recordStage('prove', proveStatus, proveStart, proveStatus)
 			stages.push(proveRecord)
 			yield { phase: 'stage', record: proveRecord }
 
-			// Stage 7: narrate (reuses settled reason result without re-executing)
-			const narrateStart = Date.now()
-			const narrated = this.#runNarrate(proved.dispatch, proved.settled, provedContent, errors)
+			// Stage 7: narrate (default deterministic 0ms; opt-in model pass with non-failing fallback)
+			const narrateStart = performance.now()
+			const narrateMode = options?.narrate ?? this.#narrate
+			const narrated = await this.#runNarrate({
+				mode: narrateMode,
+				dispatch: proved.dispatch,
+				settled: proved.settled,
+				hasWorkflow: tracker.workflowOutcome !== undefined,
+				content: tracker.content,
+				messages: builtPrompt.messages,
+				signal: turnSignal,
+				passes,
+				budget,
+			})
+			tracker.content = narrated.content
+			tracker.totalUsage = mergeUsage(tracker.totalUsage, narrated.usage)
+			if (!turnSignal.aborted && !tracker.admissionFailed && tracker.content.length > 0) {
+				input.conversation.add({ role: 'assistant', content: tracker.content })
+			}
 			const narrateRecord = this.#recordStage(
 				'narrate',
-				narrated.narration !== undefined ? 'completed' : 'skipped',
+				narrated.narration !== undefined || proved.dispatch !== undefined ? 'completed' : 'skipped',
 				narrateStart,
 				narrated.readback !== undefined
 					? narrated.readback.passed
 						? 'verified'
 						: 'fallback'
-					: 'none',
+					: narrateMode,
 			)
 			stages.push(narrateRecord)
 			yield { phase: 'stage', record: narrateRecord }
 
-			// Stage 8: file
-			const fileStart = Date.now()
-			const filed = await this.#runFile(
+			// Stage 8: file (single atomic episode + claim commit using pre-minted episodeId)
+			const fileStart = performance.now()
+			const fileOutcome = await this.#runFile(
 				input,
-				routed.decision.route,
+				episodeId,
+				tracker.routeDecision?.route ?? routed.decision.route,
 				builtPrompt.state.digest,
 				startedAt,
 				errors,
+				proved.claimPlan,
+				proved.dispatch?.contract === 'claims' ? proved.dispatch : undefined,
 				turnSignal,
+				tracker.partial,
 			)
+			const filed = fileOutcome.filed
+			if (fileOutcome.dispatch !== undefined) {
+				tracker.dispatch = fileOutcome.dispatch
+				this.#emitter.emit('dispatch', fileOutcome.dispatch)
+				yield { phase: 'dispatch', result: fileOutcome.dispatch }
+			}
 			const fileRecord = this.#recordStage(
 				'file',
 				filed !== undefined ? 'completed' : 'skipped',
@@ -472,17 +943,24 @@ export class Cortex implements CortexInterface {
 
 			const finalResult = this.#buildTurnResult({
 				aborted: turnSignal.aborted,
-				partial: generated.partial,
-				content: narrated.content,
-				thought: generated.thought,
+				partial: tracker.partial,
+				content: tracker.content,
+				thought: tracker.thought,
+				route: tracker.routeDecision,
 				stages,
+				passes,
+				tools: toolResults,
+				workflow: tracker.workflowOutcome,
 				recall,
-				dispatch: proved.dispatch,
+				dispatch: tracker.dispatch,
 				narration: narrated.narration,
 				readback: narrated.readback,
-				probe: probeOutcome?.results,
+				probe: proveResults,
+				proven: tracker.proven,
+				verdict: tracker.verdict,
+				episode: filed !== undefined ? episodeId : undefined,
 				filed,
-				usage: generated.usage,
+				usage: tracker.totalUsage,
 				prefix: builtPrompt.state,
 				errors,
 			})
@@ -491,22 +969,32 @@ export class Cortex implements CortexInterface {
 		} catch (error) {
 			errors.push(error instanceof Error ? error.message : String(error))
 			this.#emitter.emit('error', error)
-			if (this.#strict && !turnSignal.aborted) {
+			if (
+				this.#strict &&
+				(!turnSignal.aborted || (isCortexError(error) && error.code === 'BUDGET'))
+			) {
 				throw error
 			}
 			const fallbackResult = this.#buildTurnResult({
 				aborted: turnSignal.aborted,
-				partial: turnSignal.aborted,
-				content: '',
-				thought: undefined,
+				partial: turnSignal.aborted || tracker.partial,
+				content: tracker.content,
+				thought: tracker.thought,
+				route: tracker.routeDecision,
 				stages,
+				passes,
+				tools: toolResults,
+				workflow: tracker.workflowOutcome,
 				recall: undefined,
 				dispatch: undefined,
 				narration: undefined,
 				readback: undefined,
 				probe: undefined,
+				proven: tracker.proven,
+				verdict: tracker.verdict,
+				episode: undefined,
 				filed: undefined,
-				usage: undefined,
+				usage: tracker.totalUsage,
 				prefix: fallbackPrefix,
 				errors,
 			})
@@ -518,44 +1006,47 @@ export class Cortex implements CortexInterface {
 		}
 	}
 
+	/** Transitions the orchestrator and optional residency controller into the requested mode. */
 	async enter(mode: CortexMode, signal?: AbortSignal): Promise<void> {
 		this.#assertOpen()
 		if (!isCortexMode(mode)) {
 			throw new CortexError(`Unsupported residency mode ${String(mode)}.`, { code: 'ARGUMENT' })
 		}
-		if (this.#residency !== undefined) {
-			await this.#residency.enter(mode, signal)
-		}
-		this.#mode = mode
-		this.#emitter.emit('mode', mode)
+		await this.#enterResidency(mode, signal)
 	}
 
+	/** Delegates subject erasure to memory and emits a `forget` event. */
 	async forget(subject: string, options?: MemoryForgetOptions): Promise<void> {
 		this.#assertOpen()
 		await this.#memory.forget(subject, options)
 		this.#emitter.emit('forget', subject)
 	}
 
+	/** Aborts every active cognitive turn controller with the supplied reason. */
 	abort(reason?: unknown): void {
 		for (const controller of this.#active) {
 			controller.abort(reason)
 		}
 	}
 
-	async clear(): Promise<void> {
+	/** Clears transient interpretation state while preserving stored memory beliefs and emits `clear`. */
+	clear(): void {
 		this.#assertOpen()
-		await this.#memory.clear()
+		this.#lastInterpret = undefined
 		this.#emitter.emit('clear')
 	}
 
+	/** Closes the orchestrator, aborts active turns, and disposes owned dependencies once. */
 	async destroy(): Promise<void> {
 		if (this.#state === 'closed') return
 		this.#state = 'closed'
 		this.abort('destroy')
 		this.#abort.abort('destroy')
 		this.#active.clear()
-		this.#dispatcher.destroy()
-		this.#tools.destroy()
+		this.#lastInterpret = undefined
+		if (this.#ownsIntake) this.#dispatcher.destroy()
+		if (this.#ownsPrograms) this.#programs.destroy()
+		if (this.#ownsTools) this.#tools.destroy()
 		if (this.#probe !== undefined) {
 			await this.#probe.destroy()
 		}
@@ -575,83 +1066,101 @@ export class Cortex implements CortexInterface {
 		}
 	}
 
+	async #enterResidency(mode: CortexMode, signal?: AbortSignal): Promise<void> {
+		if (this.#residency !== undefined) {
+			await this.#residency.enter(mode, signal)
+		}
+		this.#mode = mode
+		this.#emitter.emit('mode', mode)
+	}
+
+	#appendUserRequest(input: CortexTurnInput): void {
+		if (input.request.role === 'system') return
+		const incumbent = input.conversation.messages()
+		const last = incumbent.length > 0 ? incumbent[incumbent.length - 1] : undefined
+		if (
+			last !== undefined &&
+			last.role === input.request.role &&
+			last.content === input.request.content
+		) {
+			return
+		}
+		input.conversation.add({ role: input.request.role, content: input.request.content })
+	}
+
 	#recordStage(
 		stage: CortexStage,
 		status: CortexStageRecord['status'],
 		started: number,
 		summary?: string,
 	): CortexStageRecord {
-		return {
+		const record: CortexStageRecord = {
 			stage,
 			status,
-			elapsed: Math.max(0, Date.now() - started),
+			elapsed: Math.max(0, performance.now() - started),
 			...(summary !== undefined ? { summary } : {}),
 		}
-	}
-
-	#admitStageOne(
-		raw: string,
-		contract: CortexContractKey | undefined,
-	): { readonly key: CortexContractKey; readonly payload: CortexContractPayload } | undefined {
-		const payload = this.#dispatcher.admit(raw, contract)
-		if (payload === undefined) return undefined
-		return { key: this.#identifyPayloadKey(payload), payload }
+		this.#emitter.emit('stage', record)
+		return record
 	}
 
 	#admitFromOutput(
 		output: string,
 		contract: CortexContractKey | undefined,
-	): { readonly key: CortexContractKey; readonly payload: CortexContractPayload } | undefined {
-		const direct = this.#admitStageOne(output, contract)
-		if (direct !== undefined) return direct
+	): CortexAdmitted | undefined {
 		if (contract === undefined) return undefined
+		const direct = this.#dispatcher.admit(output, contract)
+		if (direct !== undefined) return direct
+		const parsed = parseJSON(output)
+		if (parsed === undefined) return undefined
 		const wrapped = JSON.stringify({
 			intake: 1,
 			contract: CORTEX_CONTRACTS[contract],
-			value: this.#parseJSONSafe(output),
+			value: parsed,
 		})
-		return this.#admitStageOne(wrapped, contract)
+		return this.#dispatcher.admit(wrapped, contract)
 	}
 
-	#parseJSONSafe(raw: string): unknown {
-		try {
-			return JSON.parse(raw)
-		} catch {
-			return undefined
+	#resolveActiveContract(
+		route: CortexTurnRoute,
+		override: CortexContractKey | undefined,
+	): CortexContractKey | undefined {
+		if (override !== undefined) return override
+		if (route === 'tabular' || route === 'reason' || route === 'claims') {
+			return route
 		}
+		if (route === 'adapter') return 'module'
+		return undefined
 	}
 
-	#identifyPayloadKey(payload: CortexContractPayload): CortexContractKey {
-		if ('kind' in payload) return 'reason'
-		if ('route' in payload) return 'turn'
-		if ('task' in payload) return 'claims'
-		if ('reason' in payload && 'evidence' in payload && !('steps' in payload)) {
-			return payload.reason === 'missing_claim' || payload.reason === 'ambiguous'
-				? 'claims'
-				: 'tabular'
-		}
-		return 'tabular'
+	#resolveActiveAdapter(
+		route: CortexTurnRoute,
+		contract: CortexContractKey | undefined,
+		override: string | readonly string[] | undefined,
+	): string | readonly string[] | undefined {
+		if (override !== undefined) return override
+		if (contract !== undefined) return this.#adapters[contract]
+		if (route === 'adapter') return this.#adapters.module
+		return undefined
 	}
 
 	async #resolveRoute(
 		input: CortexTurnInput,
 		options: CortexTurnOptions | undefined,
-		admitted:
-			| { readonly key: CortexContractKey; readonly payload: CortexContractPayload }
-			| undefined,
+		turnHint: CortexAdmitted | undefined,
 		signal: AbortSignal,
 	): Promise<{
 		readonly decision: CortexRouteDecision
 		readonly dispatch: CortexContractResult | undefined
+		readonly contract?: CortexContractKey
+		readonly headRoute?: CortexTurnRoute
+		readonly headScore?: number
 	}> {
-		if (options?.mode !== undefined && this.#residency !== undefined) {
-			await this.#residency.enter(options.mode, signal)
-			this.#mode = options.mode
-			this.#emitter.emit('mode', options.mode)
-		}
-		if (admitted?.key === 'turn') {
-			const routed = await this.#dispatcher.execute('turn', admitted.payload, {
+		if (turnHint?.key === 'turn') {
+			const targets = input.targets ?? this.#targets
+			const routed = await this.#dispatcher.execute('turn', turnHint.payload, {
 				prompt: input.request.content,
+				...(targets !== undefined ? { targets } : {}),
 				signal,
 			})
 			if (routed.contract === 'turn') {
@@ -660,25 +1169,21 @@ export class Cortex implements CortexInterface {
 		}
 		if (options?.contract !== undefined && options.contract !== 'turn') {
 			return {
-				decision: { admitted: true, route: options.contract, decision: 'route', errors: [] },
+				decision: {
+					admitted: true,
+					route: options.contract === 'module' ? 'adapter' : options.contract,
+					decision: 'route',
+					errors: [],
+				},
 				dispatch: undefined,
+				...(options.contract === 'module' ? { contract: 'module' } : {}),
 			}
 		}
 		if (this.#judge !== undefined && !signal.aborted) {
 			const judged = await this.#judge.ask(
 				{
 					state: input.request.content,
-					questions: {
-						route: {
-							form: 'choice',
-							criteria: {
-								direct: 'general response',
-								tabular: 'table calculation',
-								reason: 'math or logic plan',
-								claims: 'claim verification',
-							},
-						},
-					},
+					questions: { route: this.#question },
 				},
 				signal,
 			)
@@ -686,11 +1191,46 @@ export class Cortex implements CortexInterface {
 			if (answer?.form === 'choice') {
 				const top = Object.entries(answer.probabilities).sort(
 					(left, right) => right[1] - left[1],
-				)[0]?.[0]
-				if (top !== undefined && isCortexContractKey(top) && top !== 'turn') {
-					return {
-						decision: { admitted: true, route: top, decision: 'route', errors: [] },
-						dispatch: undefined,
+				)[0]
+				const floor = options?.floor ?? this.#floor
+				if (top !== undefined && top[1] >= floor) {
+					const headLabel = top[0]
+					const headScore = top[1]
+					const headRoute = isCortexTurnRoute(headLabel) ? headLabel : undefined
+					const cueHit = CORTEX_HOLD_CUE_PATTERN.test(input.request.content)
+					const escalate =
+						headLabel === 'turn' ||
+						headScore < CORTEX_ESCALATION_FLOOR ||
+						headLabel === 'tool' ||
+						headLabel === 'delegate' ||
+						headLabel === 'hold' ||
+						cueHit
+					if (escalate) {
+						return {
+							decision: {
+								admitted: true,
+								route: headRoute ?? 'direct',
+								decision: 'route',
+								escalated: true,
+								errors: [],
+							},
+							dispatch: undefined,
+							contract: 'turn',
+							...(headRoute !== undefined ? { headRoute, headScore } : {}),
+						}
+					}
+					if (headLabel === 'code' || headLabel === 'adapter') {
+						return {
+							decision: { admitted: true, route: 'adapter', decision: 'route', errors: [] },
+							dispatch: undefined,
+							contract: 'module',
+						}
+					}
+					if (headRoute !== undefined) {
+						return {
+							decision: { admitted: true, route: headRoute, decision: 'route', errors: [] },
+							dispatch: undefined,
+						}
 					}
 				}
 			}
@@ -701,88 +1241,106 @@ export class Cortex implements CortexInterface {
 		}
 	}
 
+	async #resolveRecallSubjects(
+		input: CortexTurnInput,
+		signal: AbortSignal,
+	): Promise<readonly string[]> {
+		if (input.subjects !== undefined && input.subjects.length > 0) return input.subjects
+		const text = input.request.content.trim()
+		if (text.length === 0) return []
+		const search = Reflect.get(this.#memory, 'search')
+		if (!isFunction(search)) return []
+		const result = await Reflect.apply(search, this.#memory, [{ text, limit: 8, signal }])
+		if (!isRecord(result)) return []
+		const matches = result['matches']
+		if (!isArray(matches)) return []
+		const subjects: string[] = []
+		const seen = new Set<string>()
+		for (const entry of matches) {
+			if (!isRecord(entry)) continue
+			const subject = entry['subject']
+			if (isString(subject) && subject.length > 0 && !seen.has(subject)) {
+				seen.add(subject)
+				subjects.push(subject)
+			}
+		}
+		return subjects
+	}
+
 	async #runRecall(
 		input: CortexTurnInput,
 		signal: AbortSignal,
 	): Promise<CortexRecallResult | undefined> {
-		if (input.subjects === undefined || input.subjects.length === 0 || signal.aborted) {
-			return undefined
-		}
+		if (signal.aborted) return undefined
+		const subjects = await this.#resolveRecallSubjects(input, signal)
+		if (subjects.length === 0 || signal.aborted) return undefined
 		const recall = await this.#bridge.collect(
-			{ subjects: input.subjects, signal },
+			{ subjects, signal },
 			{ tokens: this.#prefix.recall ?? CORTEX_RECALL_LIMIT, signal },
 		)
 		this.#emitter.emit('recall', recall)
 		return recall
 	}
 
-	async #consumeGeneration(
-		messages: Parameters<ProviderInterface['stream']>[0],
+	async #runWorkflow(
+		input: CortexTurnInput,
 		options: CortexTurnOptions | undefined,
+		decision: CortexRouteDecision,
 		signal: AbortSignal,
 		budget: BudgetInterface<TokenUsage> | undefined,
-		allowance: BudgetInterface<TokenUsage> | undefined,
-		input: CortexTurnInput,
-		admitted:
-			| { readonly key: CortexContractKey; readonly payload: CortexContractPayload }
-			| undefined,
-		errors: string[],
 	): Promise<{
+		readonly workflow: WorkflowResult | undefined
 		readonly content: string
-		readonly thought: string | undefined
-		readonly usage: TokenUsage | undefined
-		readonly partial: boolean
-		readonly deltas?: readonly ProviderDelta[]
+		readonly error?: string
 	}> {
-		const genOptions = pickDefined({ think: options?.think, adapter: options?.adapter })
-		const generator = this.#provider.stream(
-			messages,
-			signal,
-			this.#tools.definitions(),
-			Object.keys(genOptions).length > 0 ? genOptions : undefined,
-		)
-		const deltas: ProviderDelta[] = []
-		const result = await this.#drainProvider(generator, deltas, allowance)
-		if (result.usage !== undefined && budget !== undefined) budget.consume(result.usage)
-		if (result.thinking !== undefined && result.thinking.length > 0) {
-			const thoughtCheck = scanThoughtChannel(
-				input.request.content,
-				result.thinking,
-				admitted?.key === 'reason' && 'kind' in admitted.payload ? admitted.payload : undefined,
-			)
-			if (!thoughtCheck.passed) errors.push(...thoughtCheck.errors)
-		}
-		return {
-			content: result.content,
-			thought: result.thinking,
-			usage: result.usage,
-			partial: signal.aborted,
-			deltas,
-		}
-	}
-
-	async #drainProvider(
-		generator: AsyncGenerator<ProviderDelta, ProviderResult>,
-		deltas: ProviderDelta[],
-		allowance: BudgetInterface<TokenUsage> | undefined,
-	): Promise<ProviderResult> {
-		for (;;) {
-			const next = await generator.next()
-			if (next.done) return next.value
-			deltas.push(next.value)
-			if (allowance !== undefined && next.value.channel === 'content') {
-				const count = estimateTokens(next.value.text)
-				if (count > 0) allowance.consume({ prompt: 0, completion: count, total: count })
+		if (this.#runner === undefined) {
+			return {
+				workflow: undefined,
+				content: 'Host escalation: workflow runner is unavailable.',
+				error: 'workflow runner is unavailable',
 			}
+		}
+		const workflows = input.workflows ?? this.#workflows
+		if (workflows === undefined || workflows.size === 0) {
+			return {
+				workflow: undefined,
+				content: 'Host escalation: no workflows registered for delegate.',
+				error: 'no workflows registered for delegate',
+			}
+		}
+		const definition =
+			decision.target !== undefined
+				? workflows.get(decision.target)
+				: workflows.size === 1
+					? workflows.values().next().value
+					: undefined
+		if (definition === undefined) {
+			const error = `workflow target ${decision.target ?? '<unspecified>'} is absent`
+			return {
+				workflow: undefined,
+				content: `Host escalation: ${error}.`,
+				error,
+			}
+		}
+		// Precedence: per-turn options.workflow + turn signal/budget override base this.#workflow.
+		const runOptions: WorkflowRunOptions = {
+			...this.#workflow,
+			...options?.workflow,
+			signal,
+			...(budget !== undefined ? { budget } : {}),
+		}
+		const result = await this.#runner.execute(definition, runOptions)
+		return {
+			workflow: result,
+			content: `Workflow ${definition.id}: ${result.status}.`,
 		}
 	}
 
 	async #runContractDispatch(
-		modelPayload:
-			| { readonly key: CortexContractKey; readonly payload: CortexContractPayload }
-			| undefined,
+		modelAdmitted: CortexAdmitted | undefined,
 		priorDispatch: CortexContractResult | undefined,
 		input: CortexTurnInput,
+		episodeId: string,
 		signal: AbortSignal,
 	): Promise<{
 		readonly dispatch: CortexContractResult | undefined
@@ -791,172 +1349,207 @@ export class Cortex implements CortexInterface {
 			readonly subject: Readonly<Record<string, unknown>>
 			readonly result: ReasonResult
 		}
+		readonly claimPlan?: Awaited<ReturnType<typeof prepareClaimCommit>>
 	}> {
-		if (modelPayload === undefined || modelPayload.key === 'turn') {
+		if (modelAdmitted === undefined) {
 			return { dispatch: priorDispatch }
 		}
-		if (modelPayload.key === 'reason' && 'kind' in modelPayload.payload) {
-			const outcome = this.#executeReasonOnce(modelPayload.payload, input)
+		if (modelAdmitted.key === 'turn' && priorDispatch?.contract === 'turn') {
+			return { dispatch: priorDispatch }
+		}
+		const registry = input.registry ?? this.#registry
+		const conversationSources = input.conversation
+			.messages()
+			.filter((message) => message.role === 'user')
+			.map((message) => message.content)
+			.join('\n')
+		const fallbackSource =
+			conversationSources.length > 0 ? conversationSources : input.request.content
+		const targets = input.targets ?? this.#targets
+		const context = {
+			prompt: input.request.content,
+			...(input.sources !== undefined ? { sources: input.sources } : {}),
+			source: input.sources?.[0] ?? fallbackSource,
+			...(input.candidate !== undefined ? { candidate: input.candidate } : {}),
+			episode: episodeId,
+			...(input.limit !== undefined ? { limit: input.limit } : {}),
+			...(registry !== undefined ? { registry } : {}),
+			...(targets !== undefined ? { targets } : {}),
+			signal,
+		}
+		if (modelAdmitted.key === 'reason' && 'kind' in modelAdmitted.payload) {
+			const outcome = executeReasonPlan({
+				reason: this.#reason,
+				narrator: this.#narrator,
+				programs: this.#programs,
+				payload: modelAdmitted.payload,
+				context,
+			})
 			this.#emitter.emit('dispatch', outcome.dispatch)
 			return outcome
 		}
-		const executed = await this.#dispatcher.execute(modelPayload.key, modelPayload.payload, {
-			prompt: input.request.content,
-			source: input.request.content,
-			...(input.registry !== undefined ? { registry: input.registry } : {}),
-			...(input.limit !== undefined ? { limit: input.limit } : {}),
-			signal,
-		})
+		if (
+			modelAdmitted.key === 'claims' &&
+			'task' in modelAdmitted.payload &&
+			modelAdmitted.payload.task === 'revise'
+		) {
+			const source =
+				input.sources !== undefined && input.sources.length > 0
+					? input.sources.join('\n')
+					: fallbackSource
+			const verdict = evaluateClaimGround(source, input.candidate ?? {}, modelAdmitted.payload)
+			const claimPlan = await prepareClaimCommit({
+				memory: this.#memory,
+				source,
+				payload: modelAdmitted.payload,
+				episode: episodeId,
+				signal,
+			})
+			return {
+				dispatch: { contract: 'claims', verdict, errors: [] },
+				claimPlan,
+			}
+		}
+		if (modelAdmitted.key === 'module') {
+			try {
+				const executed = await this.#dispatcher.execute(
+					modelAdmitted.key,
+					modelAdmitted.payload,
+					context,
+				)
+				this.#emitter.emit('dispatch', executed)
+				return { dispatch: executed }
+			} catch (error) {
+				if (isCortexError(error) && error.code === 'CONTRACT') {
+					const moduleName =
+						'module' in modelAdmitted.payload && typeof modelAdmitted.payload.module === 'string'
+							? modelAdmitted.payload.module
+							: 'module'
+					const refusal: CortexContractResult = {
+						contract: 'module',
+						module: moduleName,
+						drafts: { ts: { path: '', text: '' }, js: { path: '', text: '' } },
+						errors: [error.message],
+					}
+					this.#emitter.emit('dispatch', refusal)
+					return { dispatch: refusal }
+				}
+				throw error
+			}
+		}
+		const executed = await this.#dispatcher.execute(
+			modelAdmitted.key,
+			modelAdmitted.payload,
+			context,
+		)
 		this.#emitter.emit('dispatch', executed)
 		return { dispatch: executed }
 	}
 
-	#executeReasonOnce(
-		payload: CortexReasonPayload,
-		input: CortexTurnInput,
-	): {
-		readonly dispatch: CortexReasonResult
-		readonly settled?: {
-			readonly definition: Definition
-			readonly subject: Readonly<Record<string, unknown>>
-			readonly result: ReasonResult
-		}
-	} {
-		const census = scanOperandCensus(input.request.content, payload)
-		if (!census.passed) {
-			return {
-				dispatch: {
-					contract: 'reason',
-					passed: false,
-					refused: true,
-					category: payload.kind,
-					census,
-					...(payload.out !== undefined ? { target: payload.out } : {}),
-					account: '',
-					prose: '',
-					errors: census.errors,
-				},
-			}
-		}
-		if (payload.kind === 'clarify') {
-			return {
-				dispatch: {
-					contract: 'reason',
-					passed: true,
-					refused: true,
-					category: 'clarify',
-					census,
-					projected: { status: 'clarify', miss: payload.miss, question: payload.question ?? '' },
-					account: '',
-					prose: payload.question ?? `Missing required values: ${payload.miss.join(', ')}.`,
-					errors: [],
-				},
-			}
-		}
-		const compiled = buildReasonPlan(payload, input.registry)
-		if (compiled.definition === undefined || !this.#reason.validate(compiled.definition).valid) {
-			return {
-				dispatch: {
-					contract: 'reason',
-					passed: false,
-					refused: true,
-					category: payload.kind,
-					census,
-					...(compiled.target !== undefined ? { target: compiled.target } : {}),
-					account: '',
-					prose: '',
-					errors: ['compiled definition failed validation'],
-				},
-			}
-		}
-		const result = this.#reason.reason(compiled.subject, compiled.definition)
-		const projected = projectResult(result)
-		if (!resultContract.is(projected)) {
-			return {
-				dispatch: {
-					contract: 'reason',
-					passed: false,
-					refused: true,
-					category: payload.kind,
-					census,
-					...(compiled.target !== undefined ? { target: compiled.target } : {}),
-					projected,
-					account: '',
-					prose: '',
-					errors: ['projected result failed resultContract validation'],
-				},
-			}
-		}
-		const rendered = renderReasonAccount(this.#narrator, compiled.definition, result)
-		const value = !result.success
-			? undefined
-			: result.reasoning === 'symbolic'
-				? compiled.target !== undefined
-					? result.solutions[compiled.target]
-					: result.solutions
-				: result.reasoning === 'quantitative'
-					? result.value
-					: result.derived
-		const refused = !result.success || (result.reasoning === 'symbolic' && value === undefined)
-		return {
-			dispatch: {
-				contract: 'reason',
-				passed: true,
-				refused,
-				category: payload.kind,
-				census,
-				...(compiled.target !== undefined ? { target: compiled.target } : {}),
-				...(value !== undefined ? { value } : {}),
-				projected,
-				account: rendered.account,
-				prose: rendered.prose,
-				errors: [],
-			},
-			settled: { definition: compiled.definition, subject: compiled.subject, result },
-		}
-	}
-
-	async #attemptProbe(
-		files: readonly Draft[],
-		messages: Parameters<ProviderInterface['generate']>[0],
-		attempt: number,
-		limit: number,
-		signal: AbortSignal,
-		results: readonly StageResult[],
-		latestContent: string | undefined,
-	): Promise<{
+	async #attemptProbe(parts: {
+		readonly files: readonly Draft[]
+		readonly claim: CortexProbeClaim | undefined
+		readonly messages: readonly Message[]
+		readonly attempt: number
+		readonly limit: number
+		readonly signal: AbortSignal
 		readonly results: readonly StageResult[]
+		readonly latestContent: string | undefined
+		readonly passes: CortexPassRecord[]
+		readonly budget: BudgetInterface<TokenUsage> | undefined
+	}): Promise<{
+		readonly results: readonly StageResult[]
+		readonly verdict: CortexProbeVerdict | undefined
+		readonly proven: boolean
 		readonly content: string | undefined
+		readonly usage: TokenUsage | undefined
 		readonly errors: readonly string[]
 	}> {
-		if (this.#probe === undefined) return { results, content: latestContent, errors: [] }
+		if (this.#probe === undefined) {
+			return {
+				results: parts.results,
+				verdict: undefined,
+				proven: false,
+				content: parts.latestContent,
+				usage: undefined,
+				errors: [],
+			}
+		}
 		const previous = this.mode
-		if (attempt === 0 && this.#residency !== undefined && previous !== 'inspect') {
-			await this.#residency.enter('inspect', signal)
-			this.#mode = 'inspect'
-			this.#emitter.emit('mode', 'inspect')
+		if (parts.attempt === 0 && this.#residency !== undefined && previous !== 'inspect') {
+			await this.#enterResidency('inspect', parts.signal)
 		}
 		try {
-			const stage = await this.#probe.inspect(files, signal)
-			const nextResults = [...results, stage]
-			const claimant = stage.issues.filter((issue) => issue.origin === 'claimant')
-			if (claimant.length === 0) {
-				return { results: nextResults, content: latestContent, errors: [] }
-			}
-			if (files.length > 1) {
+			if (parts.attempt === 0 && parts.claim !== undefined && this.#probe.prove !== undefined) {
+				const verdict = await this.#probe.prove(parts.claim, parts.signal)
+				const hasInstrument =
+					verdict.case.some((stage) =>
+						stage.issues.some((issue) => issue.origin === 'instrument'),
+					) ||
+					verdict.control.some((stage) =>
+						stage.issues.some((issue) => issue.origin === 'instrument'),
+					)
+				const hasClaimant = verdict.case.some((stage) =>
+					stage.issues.some((issue) => issue.origin === 'claimant'),
+				)
+				const proven =
+					!hasInstrument &&
+					!hasClaimant &&
+					verdict.receipt !== undefined &&
+					verdict.receipt.length > 0
 				return {
-					results: nextResults,
-					content: latestContent,
-					errors: [
-						`probe reported ${String(claimant.length)} issues across ${String(files.length)} files; automatic patch applies only to single-file drafts`,
-					],
+					results: [...parts.results, ...verdict.case],
+					verdict,
+					proven,
+					content: parts.latestContent,
+					usage: undefined,
+					errors: hasInstrument ? ['probe verdict skipped by instrument'] : [],
 				}
 			}
-			if (attempt + 1 >= limit) {
+			if (parts.files.length === 0) {
+				return {
+					results: parts.results,
+					verdict: undefined,
+					proven: false,
+					content: parts.latestContent,
+					usage: undefined,
+					errors: [],
+				}
+			}
+			const stage = await this.#probe.inspect(parts.files, parts.signal)
+			const nextResults = [...parts.results, stage]
+			const instrument = stage.issues.filter((issue) => issue.origin === 'instrument')
+			if (instrument.length > 0) {
 				return {
 					results: nextResults,
-					content: latestContent,
-					errors: [`probe exhausted fix@${String(limit)} with ${String(claimant.length)} issues`],
+					verdict: undefined,
+					proven: false,
+					content: parts.latestContent,
+					usage: undefined,
+					errors: instrument.map((issue) => issue.message),
+				}
+			}
+			const claimant = stage.issues.filter((issue) => issue.origin === 'claimant')
+			if (claimant.length === 0) {
+				return {
+					results: nextResults,
+					verdict: undefined,
+					proven: true,
+					content: parts.latestContent,
+					usage: undefined,
+					errors: [],
+				}
+			}
+			if (parts.attempt + 1 >= parts.limit) {
+				return {
+					results: nextResults,
+					verdict: undefined,
+					proven: false,
+					content: parts.latestContent,
+					usage: undefined,
+					errors: [
+						`probe exhausted fix@${String(parts.limit)} with ${String(claimant.length)} issues`,
+					],
 				}
 			}
 			const repairText = claimant
@@ -966,113 +1559,398 @@ export class Cortex implements CortexInterface {
 						: `${issue.path} ${issue.message}`,
 				)
 				.join('\n')
+			const repairStart = performance.now()
+			const genOptions = pickDefined({ adapter: this.#adapters.module })
 			const repaired = await this.#provider.generate(
 				[
-					...messages,
+					...parts.messages,
 					{
-						id: `${this.#id}:repair:${String(attempt + 1)}`,
+						id: `${this.#id}:repair:${String(parts.attempt + 1)}`,
 						role: 'user',
 						content: `Fix these TypeScript issues:\n${repairText}`,
 					},
 				],
-				signal,
+				parts.signal,
+				undefined,
+				Object.keys(genOptions).length > 0 ? genOptions : undefined,
 			)
-			const nextFiles =
-				files[0] !== undefined && repaired.content.length > 0
-					? [{ path: files[0].path, text: repaired.content }]
-					: files
-			return await this.#attemptProbe(
-				nextFiles,
-				messages,
-				attempt + 1,
-				limit,
-				signal,
-				nextResults,
-				repaired.content,
-			)
+			const repairElapsed = Math.max(0, performance.now() - repairStart)
+			if (repaired.usage !== undefined && parts.budget !== undefined) {
+				parts.budget.consume(repaired.usage)
+			}
+			parts.passes.push({
+				index: parts.passes.length,
+				role: 'repair',
+				...(this.#adapters.module !== undefined ? { adapter: this.#adapters.module } : {}),
+				...(repaired.adapter !== undefined ? { served: repaired.adapter } : {}),
+				elapsed: repairElapsed,
+				...(repaired.usage !== undefined ? { usage: repaired.usage } : {}),
+			})
+			const extracted = extractCodeDrafts(repaired.content, parts.files)
+			const nextFiles = extracted.length > 0 ? mergeCodeDrafts(parts.files, extracted) : parts.files
+			const recursive = await this.#attemptProbe({
+				...parts,
+				files: nextFiles,
+				attempt: parts.attempt + 1,
+				results: nextResults,
+				latestContent: repaired.content,
+			})
+			return {
+				...recursive,
+				usage: mergeUsage(repaired.usage, recursive.usage),
+			}
 		} finally {
-			if (
-				attempt === 0 &&
-				this.#residency !== undefined &&
-				this.mode !== previous &&
-				!signal.aborted
-			) {
-				await this.#residency.enter(previous, signal)
-				this.#mode = previous
-				this.#emitter.emit('mode', previous)
+			if (parts.attempt === 0 && this.#residency !== undefined && this.mode !== previous) {
+				try {
+					await this.#enterResidency(previous)
+				} catch {
+					// Preserve turn outcome/abort error while ensuring residency restore was attempted.
+				}
 			}
 		}
 	}
 
-	#runNarrate(
-		dispatch: CortexContractResult | undefined,
-		settled:
+	async #retryReasonDispatch(parts: {
+		readonly category: keyof typeof CORTEX_REASON_BRANCH_SCHEMAS
+		readonly priorErrors: readonly string[]
+		readonly messages: readonly Message[]
+		readonly adapter: string | readonly string[] | undefined
+		readonly think: boolean | undefined
+		readonly input: CortexTurnInput
+		readonly episodeId: string
+		readonly signal: AbortSignal
+		readonly passes: CortexPassRecord[]
+		readonly budget: BudgetInterface<TokenUsage> | undefined
+		readonly fallback: {
+			readonly dispatch: CortexContractResult | undefined
+			readonly settled?: {
+				readonly definition: Definition
+				readonly subject: Readonly<Record<string, unknown>>
+				readonly result: ReasonResult
+			}
+			readonly claimPlan?: Awaited<ReturnType<typeof prepareClaimCommit>>
+		}
+	}): Promise<{
+		readonly dispatch: CortexContractResult | undefined
+		readonly settled?: {
+			readonly definition: Definition
+			readonly subject: Readonly<Record<string, unknown>>
+			readonly result: ReasonResult
+		}
+		readonly claimPlan?: Awaited<ReturnType<typeof prepareClaimCommit>>
+	}> {
+		const retryStart = performance.now()
+		const schema =
+			parts.category === 'deductive' &&
+			CORTEX_NUMERIC_POLICY_PATTERN.test(parts.input.request.content)
+				? CORTEX_REASON_BRANCH_SCHEMAS.logical
+				: parts.category === 'math' && CORTEX_BASE_CUE_PATTERN.test(parts.input.request.content)
+					? CORTEX_REASON_BRANCH_SCHEMAS.quantitative
+					: CORTEX_SCHEMAS.reason
+		const genOptions = pickDefined({
+			think: parts.think,
+			adapter: parts.adapter,
+			schema,
+		})
+		const repaired = await this.#provider.generate(
+			[
+				...parts.messages,
+				{
+					id: `${this.#id}:reason-retry`,
+					role: 'user',
+					content: `Repair the ${parts.category} plan. Errors: ${parts.priorErrors.join('; ')}. Return valid JSON matching the branch schema with every prompt number grounded and every input key referenced.`,
+				},
+			],
+			parts.signal,
+			undefined,
+			Object.keys(genOptions).length > 0 ? genOptions : undefined,
+		)
+		const elapsed = Math.max(0, performance.now() - retryStart)
+		if (repaired.usage !== undefined && parts.budget !== undefined) {
+			parts.budget.consume(repaired.usage)
+		}
+		parts.passes.push({
+			index: parts.passes.length,
+			role: 'repair',
+			contract: 'reason',
+			...(parts.adapter !== undefined ? { adapter: parts.adapter } : {}),
+			...(repaired.adapter !== undefined ? { served: repaired.adapter } : {}),
+			elapsed,
+			...(repaired.usage !== undefined ? { usage: repaired.usage } : {}),
+		})
+		const admitted = this.#admitFromOutput(repaired.content, 'reason')
+		if (admitted === undefined) return parts.fallback
+		return this.#runContractDispatch(
+			admitted,
+			undefined,
+			parts.input,
+			parts.episodeId,
+			parts.signal,
+		)
+	}
+
+	async #runNarrate(parts: {
+		readonly mode: CortexNarrateMode
+		readonly dispatch: CortexContractResult | undefined
+		readonly settled:
 			| {
 					readonly definition: Definition
 					readonly subject: Readonly<Record<string, unknown>>
 					readonly result: ReasonResult
 			  }
-			| undefined,
-		content: string,
-		errors: string[],
-	): {
+			| undefined
+		readonly hasWorkflow: boolean
+		readonly content: string
+		readonly messages: readonly Message[]
+		readonly signal: AbortSignal
+		readonly passes: CortexPassRecord[]
+		readonly budget: BudgetInterface<TokenUsage> | undefined
+	}): Promise<{
 		readonly content: string
 		readonly narration: CortexTurnResult['narration']
 		readonly readback: CortexReadbackReport | undefined
-	} {
-		if (dispatch?.contract !== 'reason' || settled === undefined) {
-			return { content, narration: undefined, readback: undefined }
+		readonly usage: TokenUsage | undefined
+	}> {
+		if (parts.dispatch?.contract === 'turn' && !parts.hasWorkflow) {
+			const decision = parts.dispatch.decision
+			const target = decision.target !== undefined ? ` (${decision.target})` : ''
+			const budgetText =
+				decision.left !== undefined && decision.need !== undefined
+					? `; left: ${String(decision.left)}; need: ${String(decision.need)}`
+					: ''
+			return {
+				content: `Decision: ${decision.decision}; route: ${decision.route}${target}${budgetText}.`,
+				narration: undefined,
+				readback: undefined,
+				usage: undefined,
+			}
 		}
-		const account = this.#narrator.narrate(settled.definition, settled.result)
+		if (parts.dispatch?.contract === 'tabular' && parts.dispatch.status === 'answer') {
+			if (parts.mode === 'deterministic' && parts.dispatch.value !== undefined) {
+				const suffix =
+					parts.dispatch.unit !== undefined
+						? ` ${parts.dispatch.unit}`
+						: parts.dispatch.scale !== undefined
+							? ` ${parts.dispatch.scale}`
+							: ''
+				return {
+					content: `${parts.dispatch.value}${suffix}`,
+					narration: undefined,
+					readback: undefined,
+					usage: undefined,
+				}
+			}
+			return { content: parts.content, narration: undefined, readback: undefined, usage: undefined }
+		}
+		if (parts.dispatch?.contract === 'module') {
+			if (
+				parts.dispatch.drafts.ts.text.length > 0 &&
+				(parts.content.length === 0 || parseJSON(parts.content) !== undefined)
+			) {
+				return {
+					content: `\`\`\`ts\n// File: ${parts.dispatch.drafts.ts.path}\n${parts.dispatch.drafts.ts.text.trimEnd()}\n\`\`\``,
+					narration: undefined,
+					readback: undefined,
+					usage: undefined,
+				}
+			}
+			if (
+				parts.dispatch.errors.length > 0 &&
+				parts.dispatch.drafts.ts.text.length === 0 &&
+				parts.content.length === 0
+			) {
+				return {
+					content: `Cannot emit module ${parts.dispatch.module}: ${parts.dispatch.errors.join('; ')}.`,
+					narration: undefined,
+					readback: undefined,
+					usage: undefined,
+				}
+			}
+			return { content: parts.content, narration: undefined, readback: undefined, usage: undefined }
+		}
+		if (parts.dispatch?.contract === 'reason' && parts.settled === undefined) {
+			if (parts.dispatch.program !== undefined || parts.dispatch.account.length > 0) {
+				return {
+					content:
+						parts.dispatch.account.length > 0 ? parts.dispatch.account : parts.dispatch.prose,
+					narration: undefined,
+					readback: undefined,
+					usage: undefined,
+				}
+			}
+			if (parts.dispatch.prose.length > 0) {
+				return {
+					content: parts.dispatch.prose,
+					narration: undefined,
+					readback: undefined,
+					usage: undefined,
+				}
+			}
+			if (!parts.dispatch.passed) {
+				return {
+					content: `Cannot compute: ${parts.dispatch.errors.join('; ')}.`,
+					narration: undefined,
+					readback: undefined,
+					usage: undefined,
+				}
+			}
+			return { content: parts.content, narration: undefined, readback: undefined, usage: undefined }
+		}
+		if (parts.dispatch?.contract !== 'reason' || parts.settled === undefined) {
+			return { content: parts.content, narration: undefined, readback: undefined, usage: undefined }
+		}
+		const account = this.#narrator.narrate(parts.settled.definition, parts.settled.result)
+		const rendered = renderReasonAccount(
+			this.#narrator,
+			parts.settled.definition,
+			parts.settled.result,
+		)
 		const expected =
-			dispatch.passed && !dispatch.refused && typeof dispatch.value === 'number'
-				? [String(dispatch.value)]
+			parts.dispatch.passed && !parts.dispatch.refused && typeof parts.dispatch.value === 'number'
+				? [String(parts.dispatch.value)]
 				: []
+		if (parts.mode === 'deterministic' || parts.signal.aborted) {
+			const readback = scanReadbackText(
+				this.#narrator,
+				parts.settled.definition,
+				parts.settled.result,
+				parts.settled.subject,
+				rendered.account,
+				expected,
+			)
+			this.#emitter.emit('narrate', account, readback)
+			return { content: rendered.account, narration: account, readback, usage: undefined }
+		}
+		const narrateStart = performance.now()
+		const narrated = await this.#provider.generate(
+			[
+				...parts.messages,
+				{
+					id: `${this.#id}:narrate`,
+					role: 'user',
+					content: `State only the facts in this verified account verbatim without inventing numbers:\n${rendered.account}`,
+				},
+			],
+			parts.signal,
+		)
+		const narrateElapsed = Math.max(0, performance.now() - narrateStart)
+		if (narrated.usage !== undefined && parts.budget !== undefined) {
+			parts.budget.consume(narrated.usage)
+		}
+		parts.passes.push({
+			index: parts.passes.length,
+			role: 'narrate',
+			...(narrated.adapter !== undefined ? { served: narrated.adapter } : {}),
+			elapsed: narrateElapsed,
+			...(narrated.usage !== undefined ? { usage: narrated.usage } : {}),
+		})
 		const readback = scanReadbackText(
 			this.#narrator,
-			settled.definition,
-			settled.result,
-			settled.subject,
-			content,
+			parts.settled.definition,
+			parts.settled.result,
+			parts.settled.subject,
+			narrated.content,
 			expected,
 		)
 		this.#emitter.emit('narrate', account, readback)
-		if (!readback.passed) {
-			const fallback = renderReasonAccount(this.#narrator, settled.definition, settled.result)
-			errors.push(...readback.errors)
-			return { content: fallback.account, narration: account, readback }
+		// Fallback to deterministic account without failing strict mode.
+		return {
+			content: readback.passed ? narrated.content : rendered.account,
+			narration: account,
+			readback,
+			usage: narrated.usage,
 		}
-		return { content, narration: account, readback }
 	}
 
 	async #runFile(
 		input: CortexTurnInput,
-		route: CortexRouteDecision['route'],
+		episodeId: string,
+		route: CortexTurnRoute,
 		digest: string,
 		startedAt: number,
 		errors: readonly string[],
+		claimPlan: Awaited<ReturnType<typeof prepareClaimCommit>> | undefined,
+		claimDispatch: Extract<CortexContractResult, { readonly contract: 'claims' }> | undefined,
 		signal: AbortSignal,
-	): Promise<MemoryCommitResult | undefined> {
-		if (signal.aborted) return undefined
+		partial = false,
+	): Promise<{
+		readonly filed: MemoryCommitResult | undefined
+		readonly dispatch: CortexContractResult | undefined
+	}> {
+		if (signal.aborted || partial) return { filed: undefined, dispatch: undefined }
+		const claims = claimPlan !== undefined && claimPlan.valid ? claimPlan.claims : []
+		const revisions = claimPlan !== undefined && claimPlan.valid ? claimPlan.revisions : []
 		const filed = await this.#memory.commit(
 			{
 				episodes: [
 					{
+						id: episodeId,
 						session: input.conversation.id,
 						category: 'turn',
 						payload: {
 							route,
 							digest,
-							elapsed: Date.now() - startedAt,
+							elapsed: Math.max(0, performance.now() - startedAt),
 							errors: [...errors],
 						},
 					},
 				],
+				...(claims.length > 0 ? { claims } : {}),
+				...(revisions.length > 0 ? { revisions } : {}),
 			},
 			{ signal },
 		)
 		this.#emitter.emit('file', filed)
-		return filed
+		if (claimPlan === undefined || claimDispatch === undefined) {
+			return { filed, dispatch: undefined }
+		}
+		if (!claimPlan.valid) {
+			return {
+				filed,
+				dispatch: { ...claimDispatch, revision: { status: 'ambiguous' } },
+			}
+		}
+		const allRetracted: Array<{
+			readonly id: string
+			readonly value: unknown
+			readonly unit: string
+		}> = [...claimPlan.retractions]
+		for (const item of claimPlan.retractions) {
+			await this.#memory.claims.retract(item.id, { signal })
+		}
+		for (const index of claimPlan.retractClaims) {
+			const added = filed.claims[index]
+			if (added !== undefined) {
+				await this.#memory.claims.retract(added.id, { signal })
+				allRetracted.push({
+					id: added.id,
+					value: added.value,
+					unit: claimPlan.claimUnits[index] ?? '',
+				})
+			}
+		}
+		for (const index of claimPlan.retractRevisions) {
+			const updated = filed.revisions[index]
+			if (updated !== undefined) {
+				await this.#memory.claims.retract(updated.id, { signal })
+				allRetracted.push({
+					id: updated.id,
+					value: updated.value,
+					unit: claimPlan.revisionUnits[index] ?? '',
+				})
+			}
+		}
+		const revision = settleClaimRevision({
+			committed: filed,
+			retracted: allRetracted,
+			claimUnits: claimPlan.claimUnits,
+			revisionUnits: claimPlan.revisionUnits,
+			...(input.limit !== undefined ? { limit: input.limit } : {}),
+		})
+		return {
+			filed,
+			dispatch: { ...claimDispatch, revision },
+		}
 	}
 
 	#buildTurnResult(parts: {
@@ -1080,12 +1958,19 @@ export class Cortex implements CortexInterface {
 		readonly partial: boolean
 		readonly content: string
 		readonly thought: string | undefined
+		readonly route: CortexRouteDecision | undefined
 		readonly stages: readonly CortexStageRecord[]
+		readonly passes: readonly CortexPassRecord[]
+		readonly tools: readonly ToolResult[]
+		readonly workflow: WorkflowResult | undefined
 		readonly recall: CortexRecallResult | undefined
 		readonly dispatch: CortexContractResult | undefined
 		readonly narration: CortexTurnResult['narration']
 		readonly readback: CortexReadbackReport | undefined
 		readonly probe: readonly StageResult[] | undefined
+		readonly proven: boolean | undefined
+		readonly verdict: CortexProbeVerdict | undefined
+		readonly episode: string | undefined
 		readonly filed: MemoryCommitResult | undefined
 		readonly usage: TokenUsage | undefined
 		readonly prefix: CortexTurnResult['prefix']
@@ -1101,12 +1986,19 @@ export class Cortex implements CortexInterface {
 			status,
 			content: parts.content,
 			...(parts.thought !== undefined ? { thought: parts.thought } : {}),
+			...(parts.route !== undefined ? { route: parts.route } : {}),
 			stages: parts.stages,
+			passes: parts.passes,
+			tools: parts.tools,
+			...(parts.workflow !== undefined ? { workflow: parts.workflow } : {}),
 			...(parts.recall !== undefined ? { recall: parts.recall } : {}),
 			...(parts.dispatch !== undefined ? { dispatch: parts.dispatch } : {}),
 			...(parts.narration !== undefined ? { narration: parts.narration } : {}),
 			...(parts.readback !== undefined ? { readback: parts.readback } : {}),
 			...(parts.probe !== undefined ? { probe: parts.probe } : {}),
+			...(parts.proven !== undefined ? { proven: parts.proven } : {}),
+			...(parts.verdict !== undefined ? { verdict: parts.verdict } : {}),
+			...(parts.episode !== undefined ? { episode: parts.episode } : {}),
 			...(parts.filed !== undefined ? { filed: parts.filed } : {}),
 			...(parts.usage !== undefined ? { usage: parts.usage } : {}),
 			prefix: parts.prefix,

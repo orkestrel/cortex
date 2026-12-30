@@ -1,0 +1,41 @@
+{
+	"id": "reason-compute",
+	"goals": [
+		{
+			"id": "math-sum",
+			"input": {
+				"family": "reason",
+				"tag": "dev",
+				"contract": "reason",
+				"prompt": "A warehouse received 140 pallets on Monday and 85 pallets on Tuesday. How many pallets arrived in total?"
+			}
+		},
+		{
+			"id": "math-distractor-skip",
+			"input": {
+				"family": "reason",
+				"tag": "dev",
+				"contract": "reason",
+				"prompt": "Crate 7 holds 18 bolts in rack A and 27 bolts in rack B. How many bolts are in the crate in total?"
+			}
+		},
+		{
+			"id": "quantitative-score",
+			"input": {
+				"family": "reason",
+				"tag": "dev",
+				"contract": "reason",
+				"prompt": "Compute the quantitative score starting from base 10 with latency factor 4 and reliability factor 6 summed."
+			}
+		},
+		{
+			"id": "logical-gate",
+			"input": {
+				"family": "reason",
+				"tag": "dev",
+				"contract": "reason",
+				"prompt": "Applicant permit is true. Rule: if permit equals true then cleared equals true. Determine whether cleared is true."
+			}
+		}
+	]
+}

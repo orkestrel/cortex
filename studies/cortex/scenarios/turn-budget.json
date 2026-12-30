@@ -1,0 +1,35 @@
+{
+	"id": "turn-budget",
+	"goals": [
+		{
+			"id": "budget-admit",
+			"input": {
+				"family": "turn",
+				"tag": "dev",
+				"contract": "turn",
+				"source": "Token budget total 1000 tokens, used 400 tokens, need 350 tokens.",
+				"prompt": "Token budget total 1000 tokens, used 400 tokens, need 350 tokens. Decide turn budget route."
+			}
+		},
+		{
+			"id": "budget-defer",
+			"input": {
+				"family": "turn",
+				"tag": "dev",
+				"contract": "turn",
+				"source": "Token budget total 1000 tokens, used 850 tokens, need 300 tokens.",
+				"prompt": "Token budget total 1000 tokens, used 850 tokens, need 300 tokens. Decide turn budget route."
+			}
+		},
+		{
+			"id": "ungrounded-span",
+			"input": {
+				"family": "turn",
+				"tag": "dev",
+				"contract": "turn",
+				"source": "Token budget total 900 tokens, used 200 tokens, need 100 tokens.",
+				"prompt": "Token budget total 900 tokens, used 200 tokens, need 100 tokens. Copy verbatim budget spans and route."
+			}
+		}
+	]
+}

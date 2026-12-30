@@ -5,7 +5,6 @@ import {
 	isNonEmptyString,
 	isNonNegativeNumber,
 	isObject,
-	optionFaultToError,
 	optionalGroupOption,
 	optionalOption,
 	pickDefined,
@@ -25,9 +24,9 @@ import type {
 	BrowserVerdict,
 } from '@orkestrel/probe/browser'
 import { BROWSER_PROJECT_PATH, createBrowserProbe } from '@orkestrel/probe/browser'
-import type { CortexInterface, CortexResidencyInterface } from '@src/core'
-import { CortexError, createCortex, isCortexResidency } from '@src/core'
-import { CORTEX_BROWSER_IDLE } from './constants.js'
+import type { CortexInterface, CortexProbeClaim, CortexResidencyInterface } from '@src/core'
+import { CortexError, createCortex, isCortexResidency, refuseCortexOption } from '@src/core'
+import { CORTEX_BROWSER_IDLE, CORTEX_BROWSER_MEMORY_FLOOR } from './constants.js'
 import {
 	buildSkippedStage,
 	buildSkippedVerdict,
@@ -42,8 +41,9 @@ import { isBrowserProbeInstance, isDriverInterface, isNonBlankString } from './v
  *
  * @remarks
  * The `@orkestrel/probe/browser` TypeScript worker stays unspawned at construction, skips cleanly
- * when disabled or when `navigator.deviceMemory` is at or below `CORTEX_BROWSER_MEMORY_FLOOR`, and
- * terminates after `idle` milliseconds without active calls so retained memory returns to zero.
+ * when disabled, when `navigator.deviceMemory` is at or below `floor` (default `CORTEX_BROWSER_MEMORY_FLOOR`),
+ * or when `residency.measure().within` is false with unknown `deviceMemory`, and terminates after
+ * `idle` milliseconds once in-flight calls drain so retained memory returns to zero.
  *
  * @example
  * ```ts
@@ -62,11 +62,13 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 	#worker: BrowserProbeOptions | undefined
 	#enabled: boolean
 	#idle: number
+	#floor: number
 	#projectPath: string
 	#instance: BrowserProbeInterface | undefined
 	#active: BrowserProbeInterface | undefined
 	#timer: ReturnType<typeof setTimeout> | undefined
 	#inflight = 0
+	#idleWaiters: Array<() => void> = []
 	#releaseTask: Promise<void> | undefined
 	#closeTask: Promise<void> | undefined
 
@@ -86,6 +88,7 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 				probe: optionalGroupOption({
 					worker: requiredOption((value): value is BrowserProbeOptions => isObject(value)),
 					idle: defaultOption(isNonNegativeNumber, CORTEX_BROWSER_IDLE),
+					floor: defaultOption(isNonNegativeNumber, CORTEX_BROWSER_MEMORY_FLOOR),
 					enabled: defaultOption(isBoolean, true),
 					instance: optionalOption(isBrowserProbeInstance),
 				}),
@@ -97,10 +100,7 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 			},
 			{
 				door: 'CortexBrowser',
-				refuse: (fault) => {
-					const cause = optionFaultToError(fault, 'CortexBrowser')
-					return new CortexError(cause.message, { code: 'ARGUMENT', cause })
-				},
+				refuse: (fault) => refuseCortexOption(fault, 'CortexBrowser'),
 			},
 		)
 		this.#driver = resolved.database.driver ?? createIndexedDBDriver(resolved.database.name)
@@ -112,6 +112,7 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 		this.#worker = resolved.probe?.worker
 		this.#enabled = resolved.probe?.enabled ?? false
 		this.#idle = resolved.probe?.idle ?? CORTEX_BROWSER_IDLE
+		this.#floor = resolved.probe?.floor ?? CORTEX_BROWSER_MEMORY_FLOOR
 		this.#instance = resolved.probe?.instance
 		const declaredPath = resolved.probe?.worker.project?.path
 		this.#projectPath = isNonEmptyString(declaredPath) ? declaredPath : BROWSER_PROJECT_PATH
@@ -131,6 +132,8 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 						probe: {
 							inspect: (files, signal) =>
 								this.inspect(files, signal === undefined ? undefined : { signal }),
+							prove: (claim, signal) => this.#provePortClaim(claim, signal),
+							release: () => this.release(),
 							destroy: () => this.release(),
 						},
 					})
@@ -176,16 +179,17 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 	async inspect(files: readonly Draft[], options?: BrowserInspectionOptions): Promise<StageResult> {
 		this.#assertOpen(options?.signal)
 		await this.#awaitRelease(options?.signal)
-		const skip = resolveBrowserSkipReason(this.#enabled, readDeviceMemory())
+		const skip = await this.#resolveSkipReason()
 		if (skip !== undefined) return buildSkippedStage(files, skip, this.#projectPath)
+		this.#assertOpen(options?.signal)
+		await this.#awaitRelease(options?.signal)
 		this.#clearIdleTimer()
 		const active = this.#acquireProbe()
 		this.#inflight += 1
 		try {
 			return await active.inspect(files, options)
 		} finally {
-			this.#inflight -= 1
-			this.#scheduleIdleTimer()
+			this.#decrementInflight()
 		}
 	}
 
@@ -199,21 +203,23 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 	async prove(claim: BrowserClaim, options?: BrowserInspectionOptions): Promise<BrowserVerdict> {
 		this.#assertOpen(options?.signal)
 		await this.#awaitRelease(options?.signal)
-		const skip = resolveBrowserSkipReason(this.#enabled, readDeviceMemory())
+		const skip = await this.#resolveSkipReason()
 		if (skip !== undefined) return buildSkippedVerdict(claim, skip, this.#projectPath)
+		this.#assertOpen(options?.signal)
+		await this.#awaitRelease(options?.signal)
 		this.#clearIdleTimer()
 		const active = this.#acquireProbe()
 		this.#inflight += 1
 		try {
 			return await active.prove(claim, options)
 		} finally {
-			this.#inflight -= 1
-			this.#scheduleIdleTimer()
+			this.#decrementInflight()
 		}
 	}
 
 	/**
-	 * Cancels the idle timer, terminates any resident worker, and clears retained probe references.
+	 * Cancels the idle timer, waits for in-flight calls to drain, terminates any resident worker,
+	 * and clears retained probe references.
 	 *
 	 * @returns A promise that settles once probe teardown completes
 	 */
@@ -221,16 +227,16 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 		this.#clearIdleTimer()
 		const active = this.#active
 		this.#active = undefined
-		this.#instance = undefined
 		if (active === undefined) return this.#releaseTask ?? Promise.resolve()
 		const prior = this.#releaseTask
-		const next =
+		const next = (
 			prior === undefined
-				? Promise.resolve().then(() => active.destroy())
+				? this.#awaitInflightDrain()
 				: prior.then(
-						() => active.destroy(),
-						() => active.destroy(),
+						() => this.#awaitInflightDrain(),
+						() => this.#awaitInflightDrain(),
 					)
+		).then(() => active.destroy())
 		const tracked = next.finally(() => {
 			if (this.#releaseTask === tracked) this.#releaseTask = undefined
 		})
@@ -246,6 +252,7 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 	destroy(): Promise<void> {
 		if (this.#closeTask !== undefined) return this.#closeTask
 		this.#clearIdleTimer()
+		this.#instance = undefined
 		const task = this.#teardown()
 		this.#closeTask = task
 		return task
@@ -289,6 +296,56 @@ export class CortexBrowser implements CortexBrowserRuntimeInterface {
 			)
 			this.#assertOpen(signal)
 		}
+	}
+
+	async #resolveSkipReason(): Promise<string | undefined> {
+		const deviceMemory = readDeviceMemory()
+		const base = resolveBrowserSkipReason(this.#enabled, deviceMemory, this.#floor)
+		if (base !== undefined) return base
+		if (deviceMemory === undefined && this.#residency !== undefined) {
+			const sample = await this.#residency.measure()
+			if (!sample.within) {
+				return `Browser probe skipped: residency byte budget ${sample.budget} exceeded`
+			}
+		}
+		return undefined
+	}
+
+	#provePortClaim(claim: CortexProbeClaim, signal?: AbortSignal): Promise<BrowserVerdict> {
+		if (claim.control.stage !== 'type') {
+			return Promise.reject(
+				new CortexError(
+					`Browser probe requires control.stage 'type', received '${claim.control.stage}'.`,
+					{ code: 'ARGUMENT', context: { stage: claim.control.stage } },
+				),
+			)
+		}
+		const browserClaim: BrowserClaim = {
+			case: { files: claim.case.files },
+			control: {
+				files: claim.control.files,
+				stage: 'type',
+				reason: claim.control.reason,
+			},
+		}
+		return this.prove(browserClaim, signal === undefined ? undefined : { signal })
+	}
+
+	#decrementInflight(): void {
+		this.#inflight -= 1
+		if (this.#inflight === 0 && this.#idleWaiters.length > 0) {
+			const waiters = this.#idleWaiters
+			this.#idleWaiters = []
+			for (const resolve of waiters) resolve()
+		}
+		this.#scheduleIdleTimer()
+	}
+
+	#awaitInflightDrain(): Promise<void> {
+		if (this.#inflight === 0) return Promise.resolve()
+		return new Promise<void>((resolve) => {
+			this.#idleWaiters.push(resolve)
+		})
 	}
 
 	#clearIdleTimer(): void {

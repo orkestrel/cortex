@@ -1,0 +1,71 @@
+{
+	"name": "qwen-4b",
+	"agent": "node_modules/@orkestrel/agent/dist/src/core/index.js",
+	"subject": "dist/src/core/index.js",
+	"roots": [
+		".",
+		"node_modules/@orkestrel/agent",
+		"node_modules/@orkestrel/ollama",
+		"node_modules/@orkestrel/study"
+	],
+	"bounds": {
+		"request": {
+			"duration": 30000,
+			"calls": 1,
+			"tokens": 1792,
+			"bytes": 131072
+		},
+		"goal": {
+			"duration": 60000,
+			"calls": 4,
+			"tokens": 7168,
+			"bytes": 524288
+		},
+		"trial": {
+			"duration": 240000,
+			"calls": 32,
+			"tokens": 65536,
+			"bytes": 4194304
+		},
+		"series": {
+			"duration": 1200000,
+			"calls": 1024,
+			"tokens": 2097152,
+			"bytes": 67108864
+		}
+	},
+	"room": {
+		"context": 2048,
+		"output": 256,
+		"safety": 256,
+		"think": false
+	},
+	"provider": {
+		"entry": "node_modules/@orkestrel/ollama/dist/src/core/index.js",
+		"url": "http://127.0.0.1:11543",
+		"model": "qwen3.5:4b-q4_K_M",
+		"digest": {
+			"model": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04"
+		},
+		"daemon": {
+			"executable": "C:\\Users\\mikes\\scoop\\apps\\ollama-full\\0.40.22\\ollama.exe",
+			"models": [
+				{
+					"name": "qwen3.5:4b-q4_K_M",
+					"digest": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04"
+				}
+			]
+		}
+	},
+	"settings": {
+		"seed": 42,
+		"temperature": 0,
+		"planTokens": 256,
+		"turnTokens": 96,
+		"directTokens": 128,
+		"narrateTokens": 128,
+		"numCtx": 2048,
+		"think": false,
+		"strict": true
+	}
+}

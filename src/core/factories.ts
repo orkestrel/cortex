@@ -1,7 +1,7 @@
 import {
 	arrayShape,
+	booleanShape,
 	createContract,
-	jsonShape,
 	literalShape,
 	nullableShape,
 	numberShape,
@@ -10,12 +10,17 @@ import {
 	recordShape,
 	stringShape,
 	unionShape,
-	booleanShape,
 } from '@orkestrel/contract'
 import { createIntake } from '@orkestrel/intake'
 import type { IntakeInterface } from '@orkestrel/intake'
 import type { MemoryInterface } from '@orkestrel/memory'
-import { CORTEX_CONTRACTS } from './constants.js'
+import {
+	CORTEX_CONTRACTS,
+	CORTEX_MODULE_FORMS,
+	CORTEX_MODULE_OPS,
+	CORTEX_MODULE_STEP_IDS,
+	CORTEX_TABULAR_ABSTAIN_REASONS,
+} from './constants.js'
 import { Cortex } from './cortex/Cortex.js'
 import { CortexDispatcher } from './dispatchers/CortexDispatcher.js'
 import { CortexRecallBridge } from './recalls/CortexRecallBridge.js'
@@ -31,33 +36,47 @@ import type {
 } from './types.js'
 import {
 	isCortexClaimPayload,
+	isCortexModulePayload,
 	isCortexReasonPayload,
 	isCortexTabularPayload,
 	isCortexTurnPayload,
 } from './validators.js'
 
 /**
- * Creates the closed four-contract {@link IntakeInterface} gate used by `@orkestrel/cortex`.
+ * Creates the closed five-contract {@link IntakeInterface} gate used by `@orkestrel/cortex`.
  *
- * @returns Configured fail-closed intake gate covering tabular, reason, claim, and turn contracts
+ * @returns Configured fail-closed intake gate covering tabular, reason, claim, turn, and module contracts
  *
  * @example
  * ```ts
  * const intake = createCortexIntake()
- * intake.contracts.length // 4
+ * intake.contracts.length // 5
  * intake.destroy()
  * ```
  */
 export function createCortexIntake(): IntakeInterface {
 	const cellShape = objectShape({
-		row: stringShape(),
-		col: stringShape(),
-		quote: stringShape(),
+		source: optionalShape(stringShape()),
+		step: optionalShape(stringShape()),
+		table: optionalShape(stringShape()),
+		cell: optionalShape(
+			objectShape({
+				table: optionalShape(stringShape()),
+				row: optionalShape(stringShape()),
+				column: optionalShape(stringShape()),
+			}),
+		),
+		row: optionalShape(stringShape()),
+		col: optionalShape(stringShape()),
+		quote: optionalShape(stringShape()),
+		period: optionalShape(stringShape()),
+		unit: optionalShape(stringShape()),
+		scale: optionalShape(stringShape()),
 	})
 	const tabularStepShape = objectShape({
 		id: stringShape(),
 		op: literalShape(['minus', 'percent_change', 'divide', 'add', 'multiply']),
-		relation: literalShape(['temporal', 'part_of_whole', 'ratio', 'composite']),
+		relation: literalShape(['temporal', 'part_of_whole', 'ratio', 'composite', 'comparison']),
 		intent: optionalShape(literalShape(['change', 'decrease'])),
 		from: optionalShape(cellShape),
 		to: optionalShape(cellShape),
@@ -75,8 +94,8 @@ export function createCortexIntake(): IntakeInterface {
 			}),
 			objectShape({
 				status: literalShape(['abstain']),
-				reason: stringShape(),
-				evidence: arrayShape(recordShape(jsonShape())),
+				reason: literalShape(CORTEX_TABULAR_ABSTAIN_REASONS),
+				evidence: arrayShape(stringShape()),
 			}),
 		),
 	)
@@ -203,6 +222,38 @@ export function createCortexIntake(): IntakeInterface {
 			]),
 		}),
 	)
+	const moduleContract = createContract(
+		objectShape({
+			module: stringShape({ min: 1 }),
+			exports: arrayShape(
+				objectShape({
+					name: stringShape({ min: 1 }),
+					params: arrayShape(
+						objectShape({
+							name: stringShape({ min: 1 }),
+							form: literalShape(CORTEX_MODULE_FORMS),
+						}),
+					),
+					result: literalShape(CORTEX_MODULE_FORMS),
+					steps: arrayShape(
+						objectShape({
+							id: literalShape(CORTEX_MODULE_STEP_IDS),
+							op: literalShape(CORTEX_MODULE_OPS),
+							value: optionalShape(
+								nullableShape(unionShape(stringShape({ max: 32 }), numberShape(), booleanShape())),
+							),
+							left: optionalShape(stringShape({ min: 1 })),
+							right: optionalShape(stringShape({ min: 1 })),
+							cond: optionalShape(stringShape({ min: 1 })),
+						}),
+						{ min: 1, max: CORTEX_MODULE_STEP_IDS.length },
+					),
+					out: stringShape({ min: 1 }),
+				}),
+				{ min: 1, max: 2 },
+			),
+		}),
+	)
 	return createIntake({
 		contracts: [
 			{
@@ -225,12 +276,17 @@ export function createCortexIntake(): IntakeInterface {
 				contract: turnContract,
 				check: isCortexTurnPayload,
 			},
+			{
+				name: CORTEX_CONTRACTS.module,
+				contract: moduleContract,
+				check: isCortexModulePayload,
+			},
 		],
 	})
 }
 
 /**
- * Creates a closed four-contract deterministic dispatcher backed by `@orkestrel/*` engines.
+ * Creates a closed five-contract deterministic dispatcher backed by `@orkestrel/*` engines.
  *
  * @param options - Optional injected intake, reason, narrator, and memory instances
  * @returns Configured {@link CortexDispatcherInterface}

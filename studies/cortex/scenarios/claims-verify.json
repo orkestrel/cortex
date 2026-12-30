@@ -1,0 +1,70 @@
+{
+	"id": "claims-verify",
+	"goals": [
+		{
+			"id": "ground-accept",
+			"input": {
+				"family": "claims",
+				"tag": "dev",
+				"contract": "claims",
+				"source": "Pump-4 pressure measured 120 kPa during calibration.",
+				"candidate": {
+					"entity": "pump-4",
+					"pressure": 120,
+					"unit": "kPa"
+				},
+				"prompt": "Ground this claim against the source: Pump-4 pressure measured 120 kPa during calibration."
+			}
+		},
+		{
+			"id": "ground-reject",
+			"input": {
+				"family": "claims",
+				"tag": "dev",
+				"contract": "claims",
+				"source": "Pump-4 pressure measured 120 kPa during calibration.",
+				"candidate": {
+					"entity": "pump-4",
+					"pressure": 185,
+					"unit": "kPa"
+				},
+				"prompt": "Ground this claim against the source: Pump-4 pressure measured 120 kPa during calibration."
+			}
+		},
+		{
+			"id": "limit-within",
+			"input": {
+				"family": "claims",
+				"tag": "dev",
+				"contract": "claims",
+				"source": "Turbine-2 temperature reached 72 C. Limit is 80 C maximum.",
+				"limit": {
+					"field": "temperature",
+					"value": 80,
+					"unit": "C",
+					"op": "to"
+				},
+				"candidate": {
+					"withinLimit": true
+				},
+				"prompt": "Extract the limit and measurement from: Turbine-2 temperature reached 72 C. Limit is 80 C maximum."
+			}
+		},
+		{
+			"id": "limit-unit-mismatch",
+			"input": {
+				"family": "claims",
+				"tag": "dev",
+				"contract": "claims",
+				"source": "Turbine-2 temperature reached 72 C. Limit is 80 kPa maximum.",
+				"limit": {
+					"field": "temperature",
+					"value": 80,
+					"unit": "kPa",
+					"op": "to"
+				},
+				"prompt": "Extract the limit and measurement from: Turbine-2 temperature reached 72 C. Limit is 80 kPa maximum."
+			}
+		}
+	]
+}

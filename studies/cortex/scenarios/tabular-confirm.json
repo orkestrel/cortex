@@ -1,0 +1,25 @@
+{
+	"id": "tabular-confirm",
+	"goals": [
+		{
+			"id": "chained-two-step",
+			"input": {
+				"family": "tabular",
+				"tag": "confirm",
+				"contract": "tabular",
+				"source": "Yield table: Alpha 2024 = 200; Alpha 2025 = 250; Beta 2025 = 100.",
+				"prompt": "Using the table: Yield table: Alpha 2024 = 200; Alpha 2025 = 250; Beta 2025 = 100. First compute Alpha 2025 minus Alpha 2024, then divide that difference by Beta 2025 as a ratio."
+			}
+		},
+		{
+			"id": "comparison-pct-sign",
+			"input": {
+				"family": "tabular",
+				"tag": "confirm",
+				"contract": "tabular",
+				"source": "Efficiency table: Unit A = 64%; Unit B = 80%.",
+				"prompt": "Using the table: Efficiency table: Unit A = 64%; Unit B = 80%. Compute the percentage point difference from Unit A to Unit B using relation comparison."
+			}
+		}
+	]
+}

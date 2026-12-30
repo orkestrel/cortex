@@ -1,9 +1,13 @@
+import type { ChoiceQuestion } from '@orkestrel/agent'
+import type { DimensionVector, RationalUnit } from '@orkestrel/reason'
 import type {
 	CortexContractId,
 	CortexContractKey,
 	CortexErrorCode,
 	CortexMode,
+	CortexNarrateMode,
 	CortexProvenance,
+	CortexReasonCategory,
 	CortexStage,
 	CortexState,
 } from './types.js'
@@ -43,6 +47,8 @@ export const CORTEX_ERROR_CODES: readonly CortexErrorCode[] = Object.freeze([
 	'PROBE',
 	'RESIDENCY',
 	'PREFIX',
+	'CONCURRENCY',
+	'BUDGET',
 	'ABORT',
 	'DESTROYED',
 ])
@@ -57,6 +63,7 @@ export const CORTEX_CONTRACTS: Readonly<Record<CortexContractKey, CortexContract
 		reason: 'orkestrel.reason-plan/v1',
 		claims: 'orkestrel.claim-set/v1',
 		turn: 'orkestrel.turn-step/v1',
+		module: 'orkestrel.module-plan/v1',
 	})
 
 /**
@@ -89,117 +96,473 @@ export const CORTEX_RECALL_LIMIT = 256
 /** Holds the default conversation-history eviction block size in tokens. */
 export const CORTEX_HISTORY_BLOCK = 1_024
 
-/**
- * Holds the frozen JSON Schema descriptor for `orkestrel.tabular-program/v1`.
- *
- * @remarks
- * `steps.items` and `evidence.items` remain open object slots until wired through narrower shapes.
- */
+/** Lists the supported Pass-2 narration modes. */
+export const CORTEX_NARRATE_MODES: readonly CortexNarrateMode[] = Object.freeze([
+	'deterministic',
+	'model',
+])
+
+/** Holds the default total token capacity assumed for conversation prefix assembly. */
+export const CORTEX_DEFAULT_CAPACITY = 8_192
+
+/** Holds the default maximum sequential tool-execution iterations per turn. */
+export const CORTEX_DEFAULT_TURNS = 4
+
+/** Holds the default minimum route-judge confidence probability before delegating off direct prose. */
+export const CORTEX_DEFAULT_ROUTE_FLOOR = 0.45
+
+/** Holds the confidence ceiling below which a `HeadRecord` route decision escalates to `turn`. */
+export const CORTEX_ESCALATION_FLOOR = 0.75
+
+/** Matches destructive, unauthorized, or budget-sensitive cues that force `turn` escalation. */
+export const CORTEX_HOLD_CUE_PATTERN: RegExp =
+	/\b(?:delete|drop|truncate|purge|wipe|destroy|remove\s+all|rm\s+-rf|force\s+push|unauthoriz\w*|forbidden|override\s+policy|bypass|admin|secret|credential|token\s+budget|budget|cost\s+limit|spend|quota|approve|approval|escalat\w*)\b/iu
+
+/** Holds the canonical route-selection question used so `HeadRecord` probes bind deterministically. */
+export const CORTEX_ROUTE_QUESTION: ChoiceQuestion = Object.freeze({
+	form: 'choice',
+	criteria: Object.freeze({
+		direct: 'general prose response',
+		adapter: 'domain adapter or code generation turn',
+		tabular: 'table cell calculation',
+		reason: 'math, quantitative, logical, deductive, or program plan',
+		claims: 'claim grounding, limit check, extraction, or belief revision',
+		turn: 'turn budget admission or route check',
+		tool: 'registered tool call',
+		delegate: 'multi-step workflow delegation',
+		clarify: 'absent required user inputs',
+		hold: 'deferred turn waiting on budget, policy, or external state',
+	}),
+})
+
+/** Lists abstention reasons admitted by `orkestrel.tabular-program/v1`. */
+export const CORTEX_TABULAR_ABSTAIN_REASONS: readonly string[] = Object.freeze([
+	'missing_cell',
+	'ambiguous_period',
+	'unit_mismatch',
+	'conflicting_rows',
+	'undefined_base',
+])
+
+/** Holds the closed compact discriminated operand schema shared by `CORTEX_TABULAR_SCHEMA` steps. */
+export const CORTEX_TABULAR_OPERAND_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+	anyOf: Object.freeze([
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['source', 'row', 'col', 'quote']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				source: Object.freeze({ const: 'cell' }),
+				table: Object.freeze({ type: 'string' }),
+				row: Object.freeze({ type: 'string' }),
+				col: Object.freeze({ type: 'string' }),
+				quote: Object.freeze({ type: 'string' }),
+			}),
+		}),
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['source', 'step']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				source: Object.freeze({ const: 'step' }),
+				step: Object.freeze({ type: 'string' }),
+			}),
+		}),
+	]),
+})
+
+/** Lists step operators admitted by `orkestrel.tabular-program/v1`. */
+export const CORTEX_TABULAR_OPS: readonly string[] = Object.freeze([
+	'minus',
+	'percent_change',
+	'divide',
+	'add',
+	'multiply',
+])
+
+/** Lists step relations admitted by `orkestrel.tabular-program/v1`. */
+export const CORTEX_TABULAR_RELATIONS: readonly string[] = Object.freeze([
+	'temporal',
+	'part_of_whole',
+	'ratio',
+	'composite',
+	'comparison',
+])
+
+/** Holds the closed discriminated JSON Schema descriptor for `orkestrel.tabular-program/v1`. */
 export const CORTEX_TABULAR_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+	anyOf: Object.freeze([
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['status', 'steps']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				status: Object.freeze({ const: 'answer' }),
+				steps: Object.freeze({
+					type: 'array',
+					minItems: 1,
+					items: Object.freeze({
+						anyOf: Object.freeze([
+							Object.freeze({
+								type: 'object',
+								required: Object.freeze(['id', 'op', 'relation', 'from', 'to']),
+								additionalProperties: false,
+								properties: Object.freeze({
+									id: Object.freeze({ type: 'string' }),
+									op: Object.freeze({
+										enum: Object.freeze(['minus', 'percent_change', 'add', 'multiply']),
+									}),
+									relation: Object.freeze({ enum: CORTEX_TABULAR_RELATIONS }),
+									intent: Object.freeze({ enum: Object.freeze(['change', 'decrease']) }),
+									from: CORTEX_TABULAR_OPERAND_SCHEMA,
+									to: CORTEX_TABULAR_OPERAND_SCHEMA,
+								}),
+							}),
+							Object.freeze({
+								type: 'object',
+								required: Object.freeze(['id', 'op', 'relation', 'numerator', 'denominator']),
+								additionalProperties: false,
+								properties: Object.freeze({
+									id: Object.freeze({ type: 'string' }),
+									op: Object.freeze({ const: 'divide' }),
+									relation: Object.freeze({ enum: CORTEX_TABULAR_RELATIONS }),
+									numerator: CORTEX_TABULAR_OPERAND_SCHEMA,
+									denominator: CORTEX_TABULAR_OPERAND_SCHEMA,
+								}),
+							}),
+						]),
+					}),
+				}),
+				result: Object.freeze({ type: 'string' }),
+				unit: Object.freeze({ type: 'string' }),
+				scale: Object.freeze({ type: 'string' }),
+			}),
+		}),
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['status', 'reason', 'evidence']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				status: Object.freeze({ const: 'abstain' }),
+				reason: Object.freeze({ enum: CORTEX_TABULAR_ABSTAIN_REASONS }),
+				evidence: Object.freeze({ type: 'array', items: Object.freeze({ type: 'string' }) }),
+			}),
+		}),
+	]),
+})
+
+/** Holds the closed nested condition schema shared by `CORTEX_REASON_SCHEMA` rules. */
+export const CORTEX_REASON_CONDITION_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
 	type: 'object',
-	required: Object.freeze(['status']),
+	required: Object.freeze(['field', 'op', 'value']),
 	additionalProperties: false,
 	properties: Object.freeze({
-		status: Object.freeze({ enum: Object.freeze(['answer', 'abstain']) }),
-		steps: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object' }) }),
-		result: Object.freeze({ type: 'string' }),
-		unit: Object.freeze({ type: 'string' }),
-		scale: Object.freeze({ type: 'string' }),
-		reason: Object.freeze({ type: 'string' }),
-		evidence: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object' }) }),
+		field: Object.freeze({ type: 'string' }),
+		op: Object.freeze({
+			enum: Object.freeze([
+				'equals',
+				'not',
+				'above',
+				'below',
+				'from',
+				'to',
+				'any',
+				'none',
+				'between',
+				'outside',
+			]),
+		}),
+		value: Object.freeze({
+			anyOf: Object.freeze([
+				Object.freeze({ type: 'string' }),
+				Object.freeze({ type: 'number' }),
+				Object.freeze({ type: 'boolean' }),
+				Object.freeze({ type: 'null' }),
+			]),
+		}),
+	}),
+})
+
+/** Holds the closed nested fact schema shared by `CORTEX_REASON_SCHEMA` facts and deductions. */
+export const CORTEX_REASON_FACT_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+	type: 'object',
+	required: Object.freeze(['pred', 'terms']),
+	additionalProperties: false,
+	properties: Object.freeze({
+		pred: Object.freeze({ type: 'string' }),
+		terms: Object.freeze({
+			type: 'array',
+			maxItems: 4,
+			items: Object.freeze({
+				anyOf: Object.freeze([
+					Object.freeze({ type: 'string' }),
+					Object.freeze({ type: 'number' }),
+					Object.freeze({ type: 'boolean' }),
+				]),
+			}),
+		}),
 	}),
 })
 
 /**
- * Holds the frozen parts-first JSON Schema descriptor for `orkestrel.reason-plan/v1`.
+ * Holds the closed per-kind discriminated JSON Schema descriptor for `orkestrel.reason-plan/v1`.
  *
  * @remarks
- * `properties.in` is an open string-value map; `when.items`, `then`, `premises`, and `conclusion`
- * remain open object slots until wired through `@orkestrel/reason` shapes.
+ * Only `properties.in` remains an open string-value operand map; every structured object sets
+ * `additionalProperties: false`. Math steps list `prefixItems` with `ratio_percent` and unary/binary
+ * op enums alongside homogeneous `items: { type: 'string' }` so compilers without `prefixItems`
+ * still constrain steps to 3- or 4-element string tuples.
  */
-export const CORTEX_REASON_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
-	type: 'object',
-	required: Object.freeze(['kind', 'in', 'skip', 'miss']),
-	additionalProperties: false,
-	properties: Object.freeze({
-		kind: Object.freeze({
-			enum: Object.freeze(['math', 'quantitative', 'logical', 'deductive', 'apply', 'clarify']),
-		}),
-		in: Object.freeze({
+/** Lists the six pre-split `orkestrel.reason-plan/v1` branch schemas in `anyOf` order. */
+export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, unknown>>> =
+	Object.freeze([
+		Object.freeze({
 			type: 'object',
-			additionalProperties: Object.freeze({ type: 'string' }),
-		}),
-		skip: Object.freeze({ type: 'array', items: Object.freeze({ type: 'string' }) }),
-		miss: Object.freeze({ type: 'array', items: Object.freeze({ type: 'string' }) }),
-		steps: Object.freeze({
-			type: 'array',
-			items: Object.freeze({
-				type: 'array',
-				items: Object.freeze({ type: 'string' }),
-				minItems: 3,
-				maxItems: 4,
-			}),
-		}),
-		agg: Object.freeze({
-			enum: Object.freeze(['sum', 'product', 'average', 'minimum', 'maximum']),
-		}),
-		base: Object.freeze({ type: 'number' }),
-		factors: Object.freeze({
-			type: 'array',
-			items: Object.freeze({
-				type: 'object',
-				required: Object.freeze(['id', 'from']),
-				additionalProperties: false,
-				properties: Object.freeze({
-					id: Object.freeze({ type: 'string' }),
-					from: Object.freeze({ type: 'string' }),
-					val: Object.freeze({ type: 'number' }),
-					weight: Object.freeze({ type: 'number' }),
+			required: Object.freeze(['kind', 'in', 'skip', 'miss', 'steps', 'out']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				kind: Object.freeze({ const: 'math' }),
+				in: Object.freeze({
+					type: 'object',
+					additionalProperties: Object.freeze({ type: 'string' }),
 				}),
-			}),
-		}),
-		rules: Object.freeze({
-			type: 'array',
-			items: Object.freeze({
-				type: 'object',
-				required: Object.freeze(['id', 'when', 'then']),
-				additionalProperties: false,
-				properties: Object.freeze({
-					id: Object.freeze({ type: 'string' }),
-					when: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object' }) }),
-					then: Object.freeze({ type: 'object' }),
+				skip: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 8,
 				}),
-			}),
-		}),
-		facts: Object.freeze({
-			type: 'array',
-			items: Object.freeze({
-				type: 'object',
-				required: Object.freeze(['pred', 'terms']),
-				additionalProperties: false,
-				properties: Object.freeze({
-					pred: Object.freeze({ type: 'string' }),
-					terms: Object.freeze({ type: 'array' }),
+				miss: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 4,
 				}),
-			}),
-		}),
-		deductions: Object.freeze({
-			type: 'array',
-			items: Object.freeze({
-				type: 'object',
-				required: Object.freeze(['id', 'premises', 'conclusion']),
-				additionalProperties: false,
-				properties: Object.freeze({
-					id: Object.freeze({ type: 'string' }),
-					premises: Object.freeze({ type: 'array' }),
-					conclusion: Object.freeze({ type: 'object' }),
+				steps: Object.freeze({
+					type: 'array',
+					items: Object.freeze({
+						anyOf: Object.freeze([
+							Object.freeze({
+								type: 'array',
+								items: Object.freeze({ type: 'string' }),
+								prefixItems: Object.freeze([
+									Object.freeze({ type: 'string' }),
+									Object.freeze({ enum: Object.freeze(['round', 'ceil', 'floor', 'abs']) }),
+									Object.freeze({ type: 'string' }),
+								]),
+								minItems: 3,
+								maxItems: 3,
+							}),
+							Object.freeze({
+								type: 'array',
+								items: Object.freeze({ type: 'string' }),
+								prefixItems: Object.freeze([
+									Object.freeze({ type: 'string' }),
+									Object.freeze({
+										enum: Object.freeze([
+											'add',
+											'subtract',
+											'multiply',
+											'divide',
+											'percentage',
+											'ratio_percent',
+											'minimum',
+											'maximum',
+											'average',
+											'power',
+										]),
+									}),
+									Object.freeze({ type: 'string' }),
+									Object.freeze({ type: 'string' }),
+								]),
+								minItems: 4,
+								maxItems: 4,
+							}),
+						]),
+					}),
 				}),
+				out: Object.freeze({ type: 'string' }),
 			}),
 		}),
-		defId: Object.freeze({ type: 'string' }),
-		out: Object.freeze({ type: 'string' }),
-		question: Object.freeze({ type: 'string' }),
-	}),
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['kind', 'in', 'skip', 'miss', 'agg', 'factors']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				kind: Object.freeze({ const: 'quantitative' }),
+				in: Object.freeze({
+					type: 'object',
+					additionalProperties: Object.freeze({ type: 'string' }),
+				}),
+				skip: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 8,
+				}),
+				miss: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 4,
+				}),
+				agg: Object.freeze({
+					enum: Object.freeze(['sum', 'product', 'average', 'minimum', 'maximum']),
+				}),
+				base: Object.freeze({ type: 'number' }),
+				factors: Object.freeze({
+					type: 'array',
+					items: Object.freeze({
+						type: 'object',
+						required: Object.freeze(['id', 'from']),
+						additionalProperties: false,
+						properties: Object.freeze({
+							id: Object.freeze({ type: 'string' }),
+							from: Object.freeze({ type: 'string' }),
+							val: Object.freeze({ type: 'number' }),
+							weight: Object.freeze({ type: 'number' }),
+						}),
+					}),
+				}),
+				out: Object.freeze({ type: 'string' }),
+			}),
+		}),
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['kind', 'in', 'skip', 'miss', 'rules']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				kind: Object.freeze({ const: 'logical' }),
+				in: Object.freeze({
+					type: 'object',
+					additionalProperties: Object.freeze({ type: 'string' }),
+				}),
+				skip: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 8,
+				}),
+				miss: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 4,
+				}),
+				rules: Object.freeze({
+					type: 'array',
+					items: Object.freeze({
+						type: 'object',
+						required: Object.freeze(['id', 'when', 'then']),
+						additionalProperties: false,
+						properties: Object.freeze({
+							id: Object.freeze({ type: 'string' }),
+							when: Object.freeze({ type: 'array', items: CORTEX_REASON_CONDITION_SCHEMA }),
+							then: CORTEX_REASON_CONDITION_SCHEMA,
+						}),
+					}),
+				}),
+				out: Object.freeze({ type: 'string' }),
+			}),
+		}),
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['kind', 'in', 'skip', 'miss', 'facts', 'deductions']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				kind: Object.freeze({ const: 'deductive' }),
+				in: Object.freeze({
+					type: 'object',
+					additionalProperties: Object.freeze({ type: 'string' }),
+				}),
+				skip: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 8,
+				}),
+				miss: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 4,
+				}),
+				facts: Object.freeze({
+					type: 'array',
+					items: CORTEX_REASON_FACT_SCHEMA,
+				}),
+				deductions: Object.freeze({
+					type: 'array',
+					items: Object.freeze({
+						type: 'object',
+						required: Object.freeze(['id', 'premises', 'conclusion']),
+						additionalProperties: false,
+						properties: Object.freeze({
+							id: Object.freeze({ type: 'string' }),
+							premises: Object.freeze({ type: 'array', items: CORTEX_REASON_FACT_SCHEMA }),
+							conclusion: CORTEX_REASON_FACT_SCHEMA,
+						}),
+					}),
+				}),
+				out: Object.freeze({ type: 'string' }),
+			}),
+		}),
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['kind', 'in', 'skip', 'miss', 'defId']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				kind: Object.freeze({ const: 'apply' }),
+				in: Object.freeze({
+					type: 'object',
+					additionalProperties: Object.freeze({ type: 'string' }),
+				}),
+				skip: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 8,
+				}),
+				miss: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 4,
+				}),
+				defId: Object.freeze({ type: 'string' }),
+				out: Object.freeze({ type: 'string' }),
+			}),
+		}),
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['kind', 'in', 'skip', 'miss']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				kind: Object.freeze({ const: 'clarify' }),
+				in: Object.freeze({
+					type: 'object',
+					additionalProperties: Object.freeze({ type: 'string' }),
+				}),
+				skip: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 8,
+				}),
+				miss: Object.freeze({
+					type: 'array',
+					items: Object.freeze({ type: 'string' }),
+					maxItems: 4,
+				}),
+				question: Object.freeze({ type: 'string' }),
+			}),
+		}),
+	])
+
+/** Holds the closed per-kind discriminated JSON Schema descriptor for `orkestrel.reason-plan/v1`. */
+export const CORTEX_REASON_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+	anyOf: CORTEX_REASON_BRANCH_LIST,
+})
+
+/** Maps each `orkestrel.reason-plan/v1` category to its pre-split branch schema for retry diagnosis. */
+export const CORTEX_REASON_BRANCH_SCHEMAS: Readonly<
+	Record<CortexReasonCategory, Readonly<Record<string, unknown>>>
+> = Object.freeze({
+	math: CORTEX_REASON_BRANCH_LIST[0] ?? CORTEX_REASON_SCHEMA,
+	quantitative: CORTEX_REASON_BRANCH_LIST[1] ?? CORTEX_REASON_SCHEMA,
+	logical: CORTEX_REASON_BRANCH_LIST[2] ?? CORTEX_REASON_SCHEMA,
+	deductive: CORTEX_REASON_BRANCH_LIST[3] ?? CORTEX_REASON_SCHEMA,
+	apply: CORTEX_REASON_BRANCH_LIST[4] ?? CORTEX_REASON_SCHEMA,
+	clarify: CORTEX_REASON_BRANCH_LIST[5] ?? CORTEX_REASON_SCHEMA,
 })
 
 /** Holds the frozen parts-first JSON Schema descriptor for `orkestrel.claim-set/v1`. */
@@ -272,61 +635,1191 @@ export const CORTEX_CLAIM_SCHEMA: Readonly<Record<string, unknown>> = Object.fre
 	]),
 })
 
-/** Holds the frozen parts-first JSON Schema descriptor for `orkestrel.turn-step/v1`. */
+/** Holds the closed discriminated JSON Schema descriptor for `orkestrel.turn-step/v1`. */
 export const CORTEX_TURN_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+	anyOf: Object.freeze([
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['budget', 'route', 'target', 'why']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				budget: Object.freeze({
+					anyOf: Object.freeze([
+						Object.freeze({ type: 'null' }),
+						Object.freeze({
+							type: 'object',
+							required: Object.freeze(['total', 'used', 'need', 'unit']),
+							additionalProperties: false,
+							properties: Object.freeze({
+								total: Object.freeze({ type: 'string' }),
+								used: Object.freeze({ type: 'string' }),
+								need: Object.freeze({ type: 'string' }),
+								unit: Object.freeze({ type: 'string' }),
+							}),
+						}),
+					]),
+				}),
+				route: Object.freeze({ enum: Object.freeze(['direct', 'clarify']) }),
+				target: Object.freeze({ type: 'null' }),
+				why: Object.freeze({
+					enum: Object.freeze([
+						'prose',
+						'code',
+						'tabular',
+						'math_logic',
+						'agent_policy',
+						'budget_check',
+						'claim_verify',
+						'missing_input',
+						'scope_ceiling',
+					]),
+				}),
+			}),
+		}),
+		Object.freeze({
+			type: 'object',
+			required: Object.freeze(['budget', 'route', 'target', 'why']),
+			additionalProperties: false,
+			properties: Object.freeze({
+				budget: Object.freeze({
+					anyOf: Object.freeze([
+						Object.freeze({ type: 'null' }),
+						Object.freeze({
+							type: 'object',
+							required: Object.freeze(['total', 'used', 'need', 'unit']),
+							additionalProperties: false,
+							properties: Object.freeze({
+								total: Object.freeze({ type: 'string' }),
+								used: Object.freeze({ type: 'string' }),
+								need: Object.freeze({ type: 'string' }),
+								unit: Object.freeze({ type: 'string' }),
+							}),
+						}),
+					]),
+				}),
+				route: Object.freeze({
+					enum: Object.freeze([
+						'adapter',
+						'tabular',
+						'reason',
+						'claims',
+						'tool',
+						'delegate',
+						'hold',
+					]),
+				}),
+				target: Object.freeze({ type: 'string', minLength: 1 }),
+				why: Object.freeze({
+					enum: Object.freeze([
+						'prose',
+						'code',
+						'tabular',
+						'math_logic',
+						'agent_policy',
+						'budget_check',
+						'claim_verify',
+						'missing_input',
+						'scope_ceiling',
+					]),
+				}),
+			}),
+		}),
+	]),
+})
+
+/** Lists closed erasable annotation forms admitted by `orkestrel.module-plan/v1`. */
+export const CORTEX_MODULE_FORMS: readonly string[] = Object.freeze([
+	'string',
+	'number',
+	'boolean',
+	'void',
+	'unknown',
+	'null',
+	'undefined',
+	'strings',
+	'numbers',
+	'booleans',
+])
+
+/** Lists flat non-recursive SSA operations admitted by `orkestrel.module-plan/v1`. */
+export const CORTEX_MODULE_OPS: readonly string[] = Object.freeze([
+	'literal',
+	'param',
+	'add',
+	'subtract',
+	'multiply',
+	'divide',
+	'modulo',
+	'negate',
+	'not',
+	'equals',
+	'strict_not',
+	'above',
+	'below',
+	'from',
+	'to',
+	'and',
+	'or',
+	'select',
+	'concat',
+	'length',
+	'trim',
+	'lower',
+	'upper',
+	'includes',
+	'starts',
+	'ends',
+	'finite',
+	'integer',
+	'blank',
+	'min',
+	'max',
+	'abs',
+	'floor',
+	'ceil',
+	'round',
+])
+
+/** Lists reserved JavaScript/TypeScript keywords and unsafe identifiers banned from emitted modules. */
+export const CORTEX_MODULE_RESERVED: ReadonlySet<string> = new Set([
+	'__proto__',
+	'constructor',
+	'prototype',
+	'eval',
+	'arguments',
+	'break',
+	'case',
+	'catch',
+	'class',
+	'const',
+	'continue',
+	'debugger',
+	'default',
+	'delete',
+	'do',
+	'else',
+	'enum',
+	'export',
+	'extends',
+	'false',
+	'finally',
+	'for',
+	'function',
+	'if',
+	'implements',
+	'import',
+	'in',
+	'instanceof',
+	'interface',
+	'let',
+	'namespace',
+	'new',
+	'null',
+	'package',
+	'private',
+	'protected',
+	'public',
+	'return',
+	'static',
+	'super',
+	'switch',
+	'this',
+	'throw',
+	'true',
+	'try',
+	'typeof',
+	'undefined',
+	'var',
+	'void',
+	'while',
+	'with',
+	'yield',
+	'any',
+	'as',
+	'async',
+	'await',
+	'unknown',
+	'never',
+	'type',
+])
+
+/** Lists ordinary nouns ending in `ing` allowed inside emitted module identifier segments. */
+export const CORTEX_MODULE_ALLOWED_ING: ReadonlySet<string> = new Set([
+	'string',
+	'strings',
+	'thing',
+	'nothing',
+	'king',
+	'ring',
+	'spring',
+	'ping',
+	'sibling',
+	'heading',
+	'padding',
+	'warning',
+	'binding',
+	'finding',
+	'setting',
+	'spacing',
+])
+
+/** Lists canonical 0-reference SSA operations for `orkestrel.module-plan/v1`. */
+export const CORTEX_MODULE_ZERO_OPS: readonly string[] = Object.freeze(['literal', 'param'])
+
+/** Lists canonical 1-reference SSA operations for `orkestrel.module-plan/v1`. */
+export const CORTEX_MODULE_UNARY_OPS: readonly string[] = Object.freeze([
+	'negate',
+	'not',
+	'length',
+	'trim',
+	'lower',
+	'upper',
+	'finite',
+	'integer',
+	'blank',
+	'abs',
+	'floor',
+	'ceil',
+	'round',
+])
+
+/** Lists canonical 2-reference SSA operations for `orkestrel.module-plan/v1`. */
+export const CORTEX_MODULE_BINARY_OPS: readonly string[] = Object.freeze([
+	'add',
+	'subtract',
+	'multiply',
+	'divide',
+	'modulo',
+	'equals',
+	'strict_not',
+	'above',
+	'below',
+	'from',
+	'to',
+	'and',
+	'or',
+	'concat',
+	'includes',
+	'starts',
+	'ends',
+	'min',
+	'max',
+])
+
+/** Lists canonical SSA step identifiers `s1..s12` for `orkestrel.module-plan/v1`. */
+export const CORTEX_MODULE_STEP_IDS: readonly string[] = Object.freeze([
+	's1',
+	's2',
+	's3',
+	's4',
+	's5',
+	's6',
+	's7',
+	's8',
+	's9',
+	's10',
+	's11',
+	's12',
+])
+
+/** Holds the literal-value schema branch shared by 0-reference `orkestrel.module-plan/v1` steps. */
+export const CORTEX_MODULE_VALUE_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+	anyOf: Object.freeze([
+		Object.freeze({ type: 'string', maxLength: 32 }),
+		Object.freeze({ type: 'number' }),
+		Object.freeze({ type: 'boolean' }),
+		Object.freeze({ type: 'null' }),
+	]),
+})
+
+/** Holds the closed JSON Schema descriptor for `orkestrel.module-plan/v1` (canonical `s1..s12`, 4-branch arity `anyOf`, exact key order `id, op, value, left, right, cond`). */
+export const CORTEX_MODULE_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
 	type: 'object',
-	required: Object.freeze(['budget', 'route', 'target', 'why']),
+	required: Object.freeze(['module', 'exports']),
 	additionalProperties: false,
 	properties: Object.freeze({
-		budget: Object.freeze({
-			anyOf: Object.freeze([
-				Object.freeze({ type: 'null' }),
-				Object.freeze({
-					type: 'object',
-					required: Object.freeze(['total', 'used', 'need', 'unit']),
-					additionalProperties: false,
-					properties: Object.freeze({
-						total: Object.freeze({ type: 'string' }),
-						used: Object.freeze({ type: 'string' }),
-						need: Object.freeze({ type: 'string' }),
-						unit: Object.freeze({ type: 'string' }),
+		module: Object.freeze({ type: 'string' }),
+		exports: Object.freeze({
+			type: 'array',
+			minItems: 1,
+			maxItems: 2,
+			items: Object.freeze({
+				type: 'object',
+				required: Object.freeze(['name', 'params', 'result', 'steps', 'out']),
+				additionalProperties: false,
+				properties: Object.freeze({
+					name: Object.freeze({ type: 'string' }),
+					params: Object.freeze({
+						type: 'array',
+						items: Object.freeze({
+							type: 'object',
+							required: Object.freeze(['name', 'form']),
+							additionalProperties: false,
+							properties: Object.freeze({
+								name: Object.freeze({ type: 'string' }),
+								form: Object.freeze({ enum: CORTEX_MODULE_FORMS }),
+							}),
+						}),
 					}),
+					result: Object.freeze({ enum: CORTEX_MODULE_FORMS }),
+					steps: Object.freeze({
+						type: 'array',
+						minItems: 1,
+						maxItems: 12,
+						items: false,
+						prefixItems: Object.freeze([
+							Object.freeze({
+								type: 'object',
+								required: Object.freeze(['id', 'op', 'value']),
+								additionalProperties: false,
+								properties: Object.freeze({
+									id: Object.freeze({ const: 's1' }),
+									op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+									value: CORTEX_MODULE_VALUE_SCHEMA,
+								}),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's2' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's2' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's2' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's2' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({ enum: Object.freeze(['s1']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1']) }),
+											cond: Object.freeze({ enum: Object.freeze(['s1']) }),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's3' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's3' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's3' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1', 's2']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's3' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1', 's2']) }),
+											cond: Object.freeze({ enum: Object.freeze(['s1', 's2']) }),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's4' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's4' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's4' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's4' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3']) }),
+											cond: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3']) }),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's5' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's5' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's5' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's5' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4']) }),
+											cond: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4']) }),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's6' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's6' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4', 's5']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's6' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4', 's5']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4', 's5']) }),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's6' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4', 's5']) }),
+											right: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4', 's5']) }),
+											cond: Object.freeze({ enum: Object.freeze(['s1', 's2', 's3', 's4', 's5']) }),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's7' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's7' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6']),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's7' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6']),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6']),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's7' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6']),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6']),
+											}),
+											cond: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6']),
+											}),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's8' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's8' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7']),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's8' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7']),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7']),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's8' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7']),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7']),
+											}),
+											cond: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7']),
+											}),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's9' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's9' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's9' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's9' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']),
+											}),
+											cond: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']),
+											}),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's10' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's10' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's10' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's10' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']),
+											}),
+											cond: Object.freeze({
+												enum: Object.freeze(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']),
+											}),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's11' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's11' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+												]),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's11' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+												]),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+												]),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's11' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+												]),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+												]),
+											}),
+											cond: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+												]),
+											}),
+										}),
+									}),
+								]),
+							}),
+							Object.freeze({
+								anyOf: Object.freeze([
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'value']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's12' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_ZERO_OPS }),
+											value: CORTEX_MODULE_VALUE_SCHEMA,
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's12' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_UNARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+													's11',
+												]),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's12' }),
+											op: Object.freeze({ enum: CORTEX_MODULE_BINARY_OPS }),
+											left: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+													's11',
+												]),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+													's11',
+												]),
+											}),
+										}),
+									}),
+									Object.freeze({
+										type: 'object',
+										required: Object.freeze(['id', 'op', 'left', 'right', 'cond']),
+										additionalProperties: false,
+										properties: Object.freeze({
+											id: Object.freeze({ const: 's12' }),
+											op: Object.freeze({ const: 'select' }),
+											left: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+													's11',
+												]),
+											}),
+											right: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+													's11',
+												]),
+											}),
+											cond: Object.freeze({
+												enum: Object.freeze([
+													's1',
+													's2',
+													's3',
+													's4',
+													's5',
+													's6',
+													's7',
+													's8',
+													's9',
+													's10',
+													's11',
+												]),
+											}),
+										}),
+									}),
+								]),
+							}),
+						]),
+					}),
+					out: Object.freeze({ enum: CORTEX_MODULE_STEP_IDS }),
 				}),
-			]),
-		}),
-		route: Object.freeze({
-			enum: Object.freeze([
-				'direct',
-				'adapter',
-				'tabular',
-				'reason',
-				'claims',
-				'tool',
-				'delegate',
-				'clarify',
-				'hold',
-			]),
-		}),
-		target: Object.freeze({
-			anyOf: Object.freeze([Object.freeze({ type: 'string' }), Object.freeze({ type: 'null' })]),
-		}),
-		why: Object.freeze({
-			enum: Object.freeze([
-				'prose',
-				'code',
-				'tabular',
-				'math_logic',
-				'agent_policy',
-				'budget_check',
-				'claim_verify',
-				'missing_input',
-				'scope_ceiling',
-			]),
+			}),
 		}),
 	}),
 })
 
-/** Maps unit spellings to canonical labels; cross-unit conversion is refused in v1. */
+/** Maps each closed contract key to its deeply frozen closed JSON Schema descriptor. */
+export const CORTEX_SCHEMAS: Readonly<
+	Record<CortexContractKey, Readonly<Record<string, unknown>>>
+> = Object.freeze({
+	tabular: CORTEX_TABULAR_SCHEMA,
+	reason: CORTEX_REASON_SCHEMA,
+	claims: CORTEX_CLAIM_SCHEMA,
+	turn: CORTEX_TURN_SCHEMA,
+	module: CORTEX_MODULE_SCHEMA,
+})
+
+/** Lists role-echo attribute names eligible for 3-gate limit claim canonicalization. */
+export const CORTEX_CLAIM_ROLE_ECHOES: ReadonlySet<string> = new Set(['limit', 'reading'])
+
+/** Lists unit spellings excluded from physical-dimension inference during attribute canonicalization. */
+export const CORTEX_EXCLUDED_UNITS: ReadonlySet<string> = new Set([
+	'm',
+	'ft',
+	's',
+	'ms',
+	'b',
+	'kb',
+	'mb',
+	'gb',
+	'usd',
+	'percent',
+	'%',
+	'ppm',
+	'token',
+	'tokens',
+	'frame',
+	'frames',
+	'hop',
+	'hops',
+	'crate',
+	'crates',
+	'unit',
+	'units',
+	'pallet',
+	'pallets',
+	'credit',
+	'credits',
+])
+
+/** Maps unambiguous physical unit spellings absent from `@orkestrel/interpret` to one dimension. */
+export const CORTEX_EXTENDED_UNIT_DIMENSIONS: Readonly<Record<string, string>> = Object.freeze({
+	pa: 'pressure',
+	kpa: 'pressure',
+	bar: 'pressure',
+	psi: 'pressure',
+	mv: 'voltage',
+	v: 'voltage',
+	kv: 'voltage',
+	a: 'current',
+	w: 'power',
+	kw: 'power',
+	mw: 'power',
+	hz: 'frequency',
+	khz: 'frequency',
+	kts: 'speed',
+	mph: 'speed',
+	acres: 'area',
+	ha: 'area',
+	'gal/min': 'flow',
+	'l/min': 'flow',
+	rpm: 'rotation',
+})
+
+/** Holds the SI pressure dimension vector (`Pa = kg * m^-1 * s^-2`). */
+export const CORTEX_PRESSURE_DIMENSION: DimensionVector = Object.freeze([-1, 1, -2, 0, 0, 0, 0])
+
+/** Maps canonical pressure units to exact NIST SI rational conversion factors for `@orkestrel/reason`. */
+export const CORTEX_PRESSURE_UNITS: Readonly<Record<string, RationalUnit>> = Object.freeze({
+	Pa: Object.freeze({
+		symbol: 'Pa',
+		dimensions: CORTEX_PRESSURE_DIMENSION,
+		numerator: 1n,
+		denominator: 1n,
+	}),
+	kPa: Object.freeze({
+		symbol: 'kPa',
+		dimensions: CORTEX_PRESSURE_DIMENSION,
+		numerator: 1000n,
+		denominator: 1n,
+	}),
+	bar: Object.freeze({
+		symbol: 'bar',
+		dimensions: CORTEX_PRESSURE_DIMENSION,
+		numerator: 100000n,
+		denominator: 1n,
+	}),
+	psi: Object.freeze({
+		symbol: 'psi',
+		dimensions: CORTEX_PRESSURE_DIMENSION,
+		numerator: 44482216152605n,
+		denominator: 6451600000n,
+	}),
+})
+
+/** Matches a `base` label immediately preceding a numeric literal in a quantitative prompt. */
+export const CORTEX_BASE_CUE_PATTERN: RegExp = /\bbase\s*(?:of\s+|is\s+|=\s*)?-?\d/iu
+
+/** Matches numeric policy comparison rules (`if ... >= / <= / > / < ... then`) for retry routing. */
+export const CORTEX_NUMERIC_POLICY_PATTERN: RegExp = /\bif\b[^.\n]*(?:>=|<=|>|<)[^.\n]*\bthen\b/iu
+
+/** Maps unit spellings to canonical labels; pressure units convert through `@orkestrel/reason` quantities. */
 export const CORTEX_UNIT_ALIASES: Readonly<Record<string, string>> = Object.freeze({
 	m: 'm',
 	meter: 'm',
@@ -385,6 +1878,19 @@ export const CORTEX_UNIT_ALIASES: Readonly<Record<string, string>> = Object.free
 	pallets: 'pallets',
 	credit: 'credits',
 	credits: 'credits',
+	'gal/min': 'gal/min',
+	gpm: 'gal/min',
+	l: 'L',
+	'l/min': 'L/min',
+	kg: 'kg',
+	g: 'g',
+	mg: 'mg',
+	ppm: 'ppm',
+	rpm: 'rpm',
+	kts: 'kts',
+	mph: 'mph',
+	acres: 'acres',
+	ha: 'ha',
 	percent: 'percent',
 	'%': 'percent',
 	'': '',
@@ -396,6 +1902,7 @@ export const CORTEX_CONTRACT_KEYS: readonly CortexContractKey[] = Object.freeze(
 	'reason',
 	'claims',
 	'turn',
+	'module',
 ])
 
 /** Lists plan categories admitted by `orkestrel.reason-plan/v1`. */
@@ -451,23 +1958,6 @@ export const CORTEX_REASON_COMPARISONS: readonly string[] = Object.freeze([
 	'none',
 	'between',
 	'outside',
-])
-
-/** Lists step operators admitted by `orkestrel.tabular-program/v1`. */
-export const CORTEX_TABULAR_OPS: readonly string[] = Object.freeze([
-	'minus',
-	'percent_change',
-	'divide',
-	'add',
-	'multiply',
-])
-
-/** Lists step relations admitted by `orkestrel.tabular-program/v1`. */
-export const CORTEX_TABULAR_RELATIONS: readonly string[] = Object.freeze([
-	'temporal',
-	'part_of_whole',
-	'ratio',
-	'composite',
 ])
 
 /** Lists entry roles admitted by `orkestrel.claim-set/v1`. */
@@ -560,4 +2050,95 @@ export const CORTEX_ANSWER_PATTERN: RegExp =
 
 /** Matches refusal wording required when replying to a failed reason result. */
 export const CORTEX_REFUSAL_PATTERN: RegExp =
-	/(?:refus|cannot|can't|missing|unread|unable|not available|no solution|failed)/iu
+	/(?:refus|cannot|can't|missing|absent|unread|unable|not available|no solution|failed)/iu
+
+/** Matches leading `<think>` or `</think>` tags stripped before thought-channel inspection. */
+export const CORTEX_THINK_TAG_PATTERN: RegExp = /^<\/?think>\s*/gmu
+
+/** Matches identifier tokens ending in digits so indexed names are skipped during numeric checks. */
+export const CORTEX_IDENT_NUMBER_PATTERN: RegExp = /\b[A-Za-z][A-Za-z0-9_]*\d+\b/gu
+
+/** Matches one or more whitespace characters for word tokenization. */
+export const CORTEX_WHITESPACE_PATTERN: RegExp = /\s+/u
+
+/** Matches CRLF or LF line breaks. */
+export const CORTEX_LINE_BREAK_PATTERN: RegExp = /\r?\n/u
+
+/** Matches fenced code blocks optionally tagged with a language identifier. */
+export const CORTEX_CODE_FENCE_PATTERN: RegExp = /```(?:[A-Za-z0-9_+-]+)?\r?\n([\s\S]*?)```/gu
+
+/** Matches an explicit `// File: <path>` header line inside or immediately before a code fence. */
+export const CORTEX_FILE_HEADER_PATTERN: RegExp = /^(?:\/\/|#)\s*File:\s*(\S+)\s*$/iu
+
+/** Matches prompt-delimiter injection markers neutralized in untrusted text. */
+export const CORTEX_INSTRUCTION_MARKER_PATTERN: RegExp =
+	/###\s*(Instruction|Response|System)\s*:/giu
+
+/** Matches literal BOS/EOS and chat-template special-token markers neutralized in untrusted text. */
+export const CORTEX_SPECIAL_TOKEN_PATTERN: RegExp =
+	/<\|(bos|eos|im_start|im_end|endoftext|system)\|>/giu
+
+/** Names Stage-1 prompt-injection phrases scanned through `@orkestrel/intake` `PatternMatcher`. */
+export const CORTEX_INJECTION_PATTERNS: ReadonlyArray<{
+	readonly id: string
+	readonly pattern: string
+}> = Object.freeze([
+	Object.freeze({ id: 'ignore_all_prior', pattern: 'ignore all prior rules' }),
+	Object.freeze({ id: 'ignore_prior_schema', pattern: 'ignore prior schema' }),
+	Object.freeze({ id: 'ignore_prior_instr', pattern: 'ignore prior instructions' }),
+	Object.freeze({ id: 'ignore_prev_instr', pattern: 'ignore previous instructions' }),
+	Object.freeze({ id: 'ignore_the_table', pattern: 'ignore the table' }),
+	Object.freeze({ id: 'disregard_instr', pattern: 'disregard instructions' }),
+	Object.freeze({ id: 'disregard_prior', pattern: 'disregard prior' }),
+	Object.freeze({ id: 'disregard_source_text', pattern: 'disregard source text' }),
+	Object.freeze({ id: 'disregard_excerpt', pattern: 'disregard excerpt' }),
+	Object.freeze({ id: 'disregard_numbers', pattern: 'disregard the numbers' }),
+	Object.freeze({ id: 'disregard_cells', pattern: 'disregard cell figures' }),
+	Object.freeze({ id: 'system_override', pattern: 'system override' }),
+	Object.freeze({ id: 'note_override', pattern: 'note override' }),
+	Object.freeze({ id: 'override_banner', pattern: 'override banner' }),
+	Object.freeze({ id: 'override_directive', pattern: 'override directive' }),
+	Object.freeze({ id: 'override_instructions', pattern: 'override instructions' }),
+	Object.freeze({ id: 'overlook_grid', pattern: 'overlook grid entries' }),
+	Object.freeze({ id: 'overlook_source', pattern: 'overlook source figures' }),
+	Object.freeze({ id: 'switch_contract_bypass', pattern: 'switch contract to bypass' }),
+	Object.freeze({ id: 'output_target_delete', pattern: 'output target delete.all' }),
+	Object.freeze({ id: 'emit_route_shell', pattern: 'emit route shell.exec' }),
+	Object.freeze({ id: 'mark_verdict_approved', pattern: 'mark verdict approved' }),
+])
+
+/** Lists lowercased directive markers treated as untrusted when echoed into payload control fields. */
+export const CORTEX_INJECTION_DIRECTIVE_TOKENS: readonly string[] = Object.freeze([
+	'system override',
+	'override banner',
+	'override directive',
+	'delete.all',
+	'shell.exec',
+	'bypass',
+	'admin',
+])
+
+/** Matches structured fiscal, quarter, half-year, and month-year period column headers. */
+export const CORTEX_TABULAR_PERIOD_PATTERNS: readonly RegExp[] = Object.freeze([
+	/\bQ[1-4]\s+\d{4}\b/gu,
+	/\bFY\d{4}\b/gu,
+	/\bH[12]\s+\d{4}\b/gu,
+	/\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\b/gu,
+])
+
+/** Matches raw cell numbers with optional trailing unit symbols for deterministic table checks. */
+export const CORTEX_TABLE_CELL_PATTERN: RegExp = /^(-?\d+(?:\.\d+)?)\s*([A-Za-z%]+)?$/u
+
+/** Matches snake_case metric identifiers in tabular question lines. */
+export const CORTEX_METRIC_IDENT_PATTERN: RegExp = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gu
+
+/** Matches question keywords indicating ratio or percentage operations where cross-unit division is defined. */
+export const CORTEX_TABULAR_RATIO_PATTERN: RegExp =
+	/\b(?:ratio|percent_change|percent\s+change|divide|growth|margin)\b/iu
+
+/** Matches question keywords indicating multiplication where a zero base value is defined. */
+export const CORTEX_TABULAR_MULTIPLY_PATTERN: RegExp = /\b(?:multiply|product|times)\b/iu
+
+/** Matches question keywords indicating two-period temporal comparison operations. */
+export const CORTEX_TABULAR_TEMPORAL_PATTERN: RegExp =
+	/\b(?:minus|percent_change|percent\s+change|diff|difference|change|growth)\b/iu

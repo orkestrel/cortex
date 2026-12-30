@@ -1,3 +1,4 @@
+import type { BrowserClaim } from '@orkestrel/probe/browser'
 import {
 	computeBrowserDigest,
 	computeBrowserReceipt,
@@ -117,11 +118,11 @@ describe('buildSkippedStage', () => {
 
 describe('buildSkippedVerdict', () => {
 	it('builds an unproven frozen verdict without minting a receipt', async () => {
-		const claim = {
+		const claim: BrowserClaim = {
 			case: { files: [{ path: 'src/a.ts', text: 'export const X = 1\n' }] },
 			control: {
 				files: [{ path: 'src/a.ts', text: "export const X: number = 'no'\n" }],
-				stage: 'type' as const,
+				stage: 'type',
 				reason: 'type mismatch must fail',
 			},
 		}

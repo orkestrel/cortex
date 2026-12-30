@@ -1,3 +1,4 @@
+import { ProviderAbortError } from '@orkestrel/agent'
 import type {
 	JudgeInterface,
 	Message,
@@ -62,6 +63,28 @@ export function buildTestProvider(
 	}
 }
 
+export function buildOptionsProvider(reply: string, seenOpts: unknown[]): ProviderInterface {
+	return {
+		id: 'options-provider',
+		name: 'Options Provider',
+		model: 'test-1b',
+		generate: async (_messages, _signal, _tools, options) => {
+			seenOpts.push(options)
+			return { content: reply, usage: { prompt: 10, completion: 5, total: 15 } }
+		},
+		stream: async function* (
+			_messages,
+			_signal,
+			_tools,
+			options,
+		): AsyncGenerator<ProviderDelta, ProviderResult> {
+			seenOpts.push(options)
+			yield { channel: 'content', text: reply }
+			return { content: reply, usage: { prompt: 10, completion: 5, total: 15 } }
+		},
+	}
+}
+
 export function buildTestJudge(): JudgeInterface {
 	return {
 		id: 'test-judge',
@@ -111,5 +134,114 @@ export async function collectTurnStream(
 		const step = await generator.next()
 		if (step.done) return { events, result: step.value }
 		events.push(step.value)
+	}
+}
+
+export function buildChoiceJudge(probabilities: Readonly<Record<string, number>>): JudgeInterface {
+	return {
+		id: 'choice-judge',
+		name: 'Choice Judge',
+		model: 'probe',
+		ask: async () => ({
+			model: 'probe',
+			answers: {
+				route: { form: 'choice', probabilities },
+			},
+		}),
+	}
+}
+
+export function buildDeferredProvider(barrier: {
+	entered?: () => void
+	release?: () => void
+}): ProviderInterface {
+	return {
+		id: 'slow',
+		name: 'Slow',
+		model: 'test-1b',
+		generate: async () => ({ content: 'ok' }),
+		stream: async function* (): AsyncGenerator<ProviderDelta, ProviderResult> {
+			yield { channel: 'content', text: 'A' }
+			await new Promise<void>((resolve) => {
+				barrier.release = resolve
+				barrier.entered?.()
+			})
+			return { content: 'AB' }
+		},
+	}
+}
+
+export function buildBudgetProvider(state: { closed: boolean }): ProviderInterface {
+	return {
+		id: 'budget-p',
+		name: 'Budget',
+		model: 'test-1b',
+		generate: async () => ({ content: 'ok' }),
+		stream: async function* (): AsyncGenerator<ProviderDelta, ProviderResult> {
+			try {
+				yield { channel: 'content', text: 'x'.repeat(80) }
+				yield { channel: 'content', text: 'y'.repeat(80) }
+				return { content: 'done' }
+			} finally {
+				state.closed = true
+			}
+		},
+	}
+}
+
+export function buildAbortingProvider(): ProviderInterface {
+	return {
+		id: 'abort-p',
+		name: 'Abort',
+		model: 'test-1b',
+		generate: async () => ({ content: 'ok' }),
+		stream: async function* (): AsyncGenerator<ProviderDelta, ProviderResult> {
+			yield { channel: 'content', text: 'PARTIAL_' }
+			throw new ProviderAbortError({ content: 'PARTIAL_TEXT' })
+		},
+	}
+}
+
+export function buildClaimReply(op: 'add' | 'supersede', value: string, quote: string): string {
+	return JSON.stringify({
+		intake: 1,
+		contract: 'orkestrel.claim-set/v1',
+		value: {
+			task: 'revise',
+			claims: [
+				{
+					id: 'c1',
+					role: 'update',
+					entity: 'bay-alpha',
+					attr: 'capacity',
+					value,
+					unit: 'crates',
+					quote,
+					op,
+					ref: null,
+				},
+			],
+			miss: [],
+		},
+	})
+}
+
+export function buildToolEchoProvider(state: { step: number }): ProviderInterface {
+	return {
+		id: 'tool-p',
+		name: 'Tool',
+		model: 'test-1b',
+		generate: async () => ({ content: 'unused' }),
+		stream: async function* (): AsyncGenerator<ProviderDelta, ProviderResult> {
+			if (state.step === 0) {
+				state.step += 1
+				return {
+					content: '',
+					tools: [{ id: 'tc-1', name: 'echo', arguments: { value: 'hi' } }],
+				}
+			}
+			yield { channel: 'content', text: 'Tool said echo:hi' }
+			return { content: 'Tool said echo:hi' }
+		},
 	}
 }

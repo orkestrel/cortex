@@ -35,6 +35,7 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 		this.#memory = memory
 	}
 
+	/** Recalls claims and edges from memory and projects them into a sorted recollection. */
 	async collect(
 		query: MemoryRecallQuery,
 		options?: CortexRecallOptions,
@@ -54,6 +55,7 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 		return { raw, recollection, provenance }
 	}
 
+	/** Converts a raw memory recall into a provenance-sorted, budget-filtered recollection. */
 	project(recall: MemoryRecall, options?: CortexRecallOptions): Recollection {
 		const map = options?.provenance ?? this.#buildProvenance(recall, undefined)
 		const claims = recall.claims.map((claim) => this.format(claim, map[claim.id] ?? 'asserted'))
@@ -66,10 +68,12 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 		return { entries: admitted }
 	}
 
+	/** Formats a single memory claim or edge into a tagged recollection entry. */
 	format(entry: MemoryClaim | MemoryEdge, provenance: CortexProvenance): RecollectionEntry {
 		return formatMemoryEntry(entry, provenance)
 	}
 
+	/** Orders recollection entries deterministically by provenance rank, name, and content. */
 	sort(entries: readonly RecollectionEntry[]): readonly RecollectionEntry[] {
 		return sortRecollectionEntries(entries)
 	}

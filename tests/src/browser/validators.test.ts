@@ -1,4 +1,5 @@
 import { IndexedDBDriver } from '@orkestrel/database/browser'
+import { createHostileValues } from '@orkestrel/test'
 import { isBrowserProbeInstance, isDriverInterface, isNonBlankString } from '@src/browser'
 import { describe, expect, it } from 'vitest'
 
@@ -98,5 +99,24 @@ describe('isBrowserProbeInstance', () => {
 				}),
 			),
 		).toBe(false)
+	})
+})
+
+describe('browser validator totality', () => {
+	it.for([
+		{ name: 'isNonBlankString', guard: isNonBlankString },
+		{ name: 'isDriverInterface', guard: isDriverInterface },
+		{ name: 'isBrowserProbeInstance', guard: isBrowserProbeInstance },
+	])('returns false without throwing on hostile values in $name', ({ name, guard }) => {
+		for (const [index, value] of createHostileValues().entries()) {
+			const outcome = { accepted: true }
+			expect(
+				() => {
+					outcome.accepted = guard(value)
+				},
+				`${name} hostile[${String(index)}]`,
+			).not.toThrow()
+			expect(outcome.accepted, `${name} hostile[${String(index)}]`).toBe(false)
+		}
 	})
 })

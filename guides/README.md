@@ -1,24 +1,26 @@
 # Guides
 
+A dual-axis index into this repository's guides, by concept and by directory.
+
 ## By concept
 
-- Package
-  - Spec: Not created. Create this file when the workspace has a public surface:
-    `guides/cortex.md`
-  - Source:
-    - [`src/core`](../src/core)
-    - [`src/browser`](../src/browser)
-  - Tests:
-    - [`tests/src/core`](../tests/src/core)
-    - [`tests/src/browser`](../tests/src/browser)
+| Concept | Spec                     | Source                                                       | Tests                       |
+| ------- | ------------------------ | ------------------------------------------------------------ | --------------------------- |
+| Cortex  | [`cortex.md`](cortex.md) | [`src/core`](../src/core)<br>[`src/browser`](../src/browser) | [`tests/src`](../tests/src) |
 
 ## By directory
 
-- [`src/core`](../src/core)
-  - Guide: Not created. Create this file when the workspace has a public surface:
-    `guides/cortex.md`
-  - Tests: [`tests/src/core`](../tests/src/core)
-- [`src/browser`](../src/browser)
-  - Guide: Not created. Create this file when the workspace has a public surface:
-    `guides/cortex.md`
-  - Tests: [`tests/src/browser`](../tests/src/browser)
+| Directory     | Guide                    |
+| ------------- | ------------------------ |
+| `src/core`    | [`cortex.md`](cortex.md) |
+| `src/browser` | [`cortex.md`](cortex.md) |
+
+## Mirrored dependency guides
+
+[`cortex.md`](cortex.md) is the only guide sourced here. Every other file in this directory is a
+byte-identical mirror of a dependency's own guide, documenting that package's surface rather than
+anything sourced in this repository, and kept here so a reader can follow a boundary this package
+crosses without leaving the guide set.
+
+Refresh a mirror from its own repository rather than editing it here: a rewritten copy is a
+translation, and no comparison against the fetched bytes can check it.

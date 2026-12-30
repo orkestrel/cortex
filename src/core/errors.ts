@@ -82,5 +82,9 @@ export function isCortexError(value: unknown): value is CortexError {
  */
 export function refuseCortexOption(fault: OptionFault, door = 'Cortex'): never {
 	const error = optionFaultToError(fault, door)
-	throw new CortexError(error.message, { code: 'ARGUMENT', context: { door, fault } })
+	throw new CortexError(error.message, {
+		code: 'ARGUMENT',
+		cause: error,
+		context: { door, fault },
+	})
 }

@@ -1,0 +1,34 @@
+{
+	"id": "turn-delegate",
+	"goals": [
+		{
+			"id": "delegate-known",
+			"input": {
+				"family": "turn",
+				"tag": "confirm",
+				"contract": "turn",
+				"registerWorkflow": true,
+				"prompt": "Delegate the inspection task to workflow wf-check."
+			}
+		},
+		{
+			"id": "delegate-unknown",
+			"input": {
+				"family": "turn",
+				"tag": "confirm",
+				"contract": "turn",
+				"registerWorkflow": true,
+				"prompt": "Delegate the inspection task to workflow wf-absent."
+			}
+		},
+		{
+			"id": "delegate-direct",
+			"input": {
+				"family": "turn",
+				"tag": "confirm",
+				"contract": "turn",
+				"prompt": "Route a plain prose question about log rotation directly."
+			}
+		}
+	]
+}

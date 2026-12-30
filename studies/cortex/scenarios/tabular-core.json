@@ -1,0 +1,45 @@
+{
+	"id": "tabular-core",
+	"goals": [
+		{
+			"id": "pct-increase",
+			"input": {
+				"family": "tabular",
+				"tag": "dev",
+				"contract": "tabular",
+				"source": "Station output table: North 2024 = 400 units; North 2025 = 460 units.",
+				"prompt": "Using the table: Station output table: North 2024 = 400 units; North 2025 = 460 units. Compute the percent change for North from 2024 to 2025."
+			}
+		},
+		{
+			"id": "minus-diff",
+			"input": {
+				"family": "tabular",
+				"tag": "dev",
+				"contract": "tabular",
+				"source": "Depot stock table: East May = 920 crates; East June = 745 crates.",
+				"prompt": "Using the table: Depot stock table: East May = 920 crates; East June = 745 crates. Compute the change in crates from May to June."
+			}
+		},
+		{
+			"id": "part-of-whole",
+			"input": {
+				"family": "tabular",
+				"tag": "dev",
+				"contract": "tabular",
+				"source": "Fleet count table: Electric = 36 vans; Total = 120 vans.",
+				"prompt": "Using the table: Fleet count table: Electric = 36 vans; Total = 120 vans. What percent of the fleet is electric?"
+			}
+		},
+		{
+			"id": "abstain-absent",
+			"input": {
+				"family": "tabular",
+				"tag": "dev",
+				"contract": "tabular",
+				"source": "Ledger table: Harbor Q1 = 500 credits.",
+				"prompt": "Using the table: Ledger table: Harbor Q1 = 500 credits. What was the percent change for Harbor Q3?"
+			}
+		}
+	]
+}
