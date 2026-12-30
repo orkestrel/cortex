@@ -99,3 +99,6 @@ A finding blocks acceptance if it:
 
 | ID | Subject | Opened | Trigger | Reviewed | Disposition | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
+| D-06 | `@orkestrel/markdown` GFM pipe-table extraction | 2026-12-30 | Ragged GFM row padding or pipe-table footnotes appearing in eval fixtures | 2026-12-30 | HOLD (count=1) | `extractStructuredTable` owns pipe, TSV, and CSV parsing (`src/core/helpers.ts`); defer adding `@orkestrel/markdown` until eval fixtures carry ragged GFM padding or footnotes. |
+| D-07 | Post-publish `b3` unit-table swap to `@orkestrel/interpret`, `@orkestrel/reason`, and `@orkestrel/intake` | 2026-12-30 | Publication of the Layer 1 `@orkestrel/interpret`, `@orkestrel/reason`, and `@orkestrel/intake` commits on npm | 2026-12-30 | HOLD (count=1) | Wait for npm publication before deleting duplicated local pressure and unit alias tables in `src/core/constants.ts`. |
+| D-08 | `inspectTabularFault` dash and `NA` placeholder cells | 2026-12-30 | Dash (`-`) or `NA` placeholder cells appearing in eval tables that must trigger `missing_cell` | 2026-12-30 | HOLD (count=1) | `inspectTabularFault` flags `rawCell.trim().length === 0` only; `#1085` `set2.2d` feeds use blank `''` cells (`blankMissingCell=90`). |

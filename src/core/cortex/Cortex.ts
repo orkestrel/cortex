@@ -170,7 +170,7 @@ export class Cortex implements CortexInterface {
 	readonly #allowance: BudgetInterface<TokenUsage> | undefined
 	readonly #workflow: WorkflowRunOptions | undefined
 	readonly #adapters: CortexAdapterMap
-	readonly #narrate: CortexNarrateMode
+	readonly #narration: CortexNarrateMode
 	readonly #floor: number
 	readonly #turns: number
 	readonly #question: ChoiceQuestion
@@ -313,7 +313,7 @@ export class Cortex implements CortexInterface {
 		this.#allowance = resolved.allowance
 		this.#workflow = resolved.workflow
 		this.#adapters = resolved.adapters ?? {}
-		this.#narrate = resolved.narrate
+		this.#narration = resolved.narrate
 		this.#floor = resolved.floor
 		this.#turns = resolved.turns
 		this.#question = resolved.question ?? CORTEX_ROUTE_QUESTION
@@ -551,7 +551,7 @@ export class Cortex implements CortexInterface {
 
 			// Stage 3: recall
 			const recallStart = performance.now()
-			const recall = await this.#runRecall(input, turnSignal)
+			const recall = await this.#recall(input, turnSignal)
 			const recallRecord = this.#recordStage(
 				'recall',
 				recall !== undefined ? 'completed' : 'skipped',
@@ -600,13 +600,7 @@ export class Cortex implements CortexInterface {
 				routed.decision.admitted &&
 				routed.decision.decision !== 'defer'
 			) {
-				const delegated = await this.#runWorkflow(
-					input,
-					options,
-					routed.decision,
-					turnSignal,
-					budget,
-				)
+				const delegated = await this.#delegate(input, options, routed.decision, turnSignal, budget)
 				tracker.workflowOutcome = delegated.workflow
 				if (delegated.content.length > 0) tracker.content = delegated.content
 				if (delegated.error !== undefined) errors.push(delegated.error)
@@ -749,7 +743,7 @@ export class Cortex implements CortexInterface {
 
 			// Stage 6: prove (unified dispatcher / executeReasonPlan + 1 bounded reason retry + probe inspection & repair)
 			const proveStart = performance.now()
-			const initialProved = await this.#runContractDispatch(
+			const initialProved = await this.#dispatch(
 				genState.modelAdmitted,
 				routed.dispatch,
 				input,
@@ -814,7 +808,7 @@ export class Cortex implements CortexInterface {
 					failClosed.decision !== 'defer' &&
 					!turnSignal.aborted
 				) {
-					const delegated = await this.#runWorkflow(input, options, failClosed, turnSignal, budget)
+					const delegated = await this.#delegate(input, options, failClosed, turnSignal, budget)
 					tracker.workflowOutcome = delegated.workflow
 					if (delegated.content.length > 0) tracker.content = delegated.content
 					if (delegated.error !== undefined) errors.push(delegated.error)
@@ -882,8 +876,8 @@ export class Cortex implements CortexInterface {
 
 			// Stage 7: narrate (default deterministic 0ms; opt-in model pass with non-failing fallback)
 			const narrateStart = performance.now()
-			const narrateMode = options?.narrate ?? this.#narrate
-			const narrated = await this.#runNarrate({
+			const narrateMode = options?.narrate ?? this.#narration
+			const narrated = await this.#narrate({
 				mode: narrateMode,
 				dispatch: proved.dispatch,
 				settled: proved.settled,
@@ -914,7 +908,7 @@ export class Cortex implements CortexInterface {
 
 			// Stage 8: file (single atomic episode + claim commit using pre-minted episodeId)
 			const fileStart = performance.now()
-			const fileOutcome = await this.#runFile(
+			const fileOutcome = await this.#file(
 				input,
 				episodeId,
 				tracker.routeDecision?.route ?? routed.decision.route,
@@ -1267,7 +1261,7 @@ export class Cortex implements CortexInterface {
 		return subjects
 	}
 
-	async #runRecall(
+	async #recall(
 		input: CortexTurnInput,
 		signal: AbortSignal,
 	): Promise<CortexRecallResult | undefined> {
@@ -1282,7 +1276,7 @@ export class Cortex implements CortexInterface {
 		return recall
 	}
 
-	async #runWorkflow(
+	async #delegate(
 		input: CortexTurnInput,
 		options: CortexTurnOptions | undefined,
 		decision: CortexRouteDecision,
@@ -1336,7 +1330,7 @@ export class Cortex implements CortexInterface {
 		}
 	}
 
-	async #runContractDispatch(
+	async #dispatch(
 		modelAdmitted: CortexAdmitted | undefined,
 		priorDispatch: CortexContractResult | undefined,
 		input: CortexTurnInput,
@@ -1680,16 +1674,10 @@ export class Cortex implements CortexInterface {
 		})
 		const admitted = this.#admitFromOutput(repaired.content, 'reason')
 		if (admitted === undefined) return parts.fallback
-		return this.#runContractDispatch(
-			admitted,
-			undefined,
-			parts.input,
-			parts.episodeId,
-			parts.signal,
-		)
+		return this.#dispatch(admitted, undefined, parts.input, parts.episodeId, parts.signal)
 	}
 
-	async #runNarrate(parts: {
+	async #narrate(parts: {
 		readonly mode: CortexNarrateMode
 		readonly dispatch: CortexContractResult | undefined
 		readonly settled:
@@ -1862,7 +1850,7 @@ export class Cortex implements CortexInterface {
 		}
 	}
 
-	async #runFile(
+	async #file(
 		input: CortexTurnInput,
 		episodeId: string,
 		route: CortexTurnRoute,

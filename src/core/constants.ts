@@ -2217,3 +2217,58 @@ export const CORTEX_TABULAR_MULTIPLY_PATTERN: RegExp = /\b(?:multiply|product|ti
 /** Matches question keywords indicating two-period temporal comparison operations. */
 export const CORTEX_TABULAR_TEMPORAL_PATTERN: RegExp =
 	/\b(?:minus|percent_change|percent\s+change|diff|difference|change|growth)\b/iu
+
+/** Matches one compact fiscal, quarter, or month-year period column label. */
+export const CORTEX_TABULAR_PERIOD_PATTERN: RegExp =
+	/^(?:FY)?\d{4}(?:[ -]?Q[1-4])?$|^Q[1-4](?:[ -]?\d{4})?$|^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[ -]?\d{2,4}$/iu
+
+/** Matches a compact numeric scale suffix (`K`, `M`, `B`, `T`) immediately after a digit. */
+export const CORTEX_SCALE_SUFFIX_PATTERN: RegExp = /\d([KMBT])(?![A-Za-z0-9])/u
+
+/** Matches a standalone four-digit calendar year header. */
+export const CORTEX_FOUR_DIGIT_PATTERN: RegExp = /^\d{4}$/u
+
+/** Matches all standalone four-digit calendar year tokens inside a question line. */
+export const CORTEX_YEAR_TOKENS_PATTERN: RegExp = /\b\d{4}\b/gu
+
+/** Holds pre-compiled unit-alias matchers paired with canonical unit labels. */
+export const CORTEX_UNIT_ALIAS_PATTERNS: ReadonlyArray<{
+	readonly pattern: RegExp
+	readonly canonical: string
+}> = Object.freeze(
+	Object.entries(CORTEX_UNIT_ALIASES)
+		.filter(([alias]) => alias.length > 0 && alias !== '%')
+		.map(([alias, canonical]) => {
+			const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+			const pattern =
+				alias.length >= 2
+					? new RegExp(`(?<![a-z0-9/])${escaped}(?![a-z0-9/])`, 'iu')
+					: new RegExp(`(?:\\d\\s+|\\(\\s*)${escaped}(?:\\s*\\)|(?![a-z0-9/]))`, 'iu')
+			return Object.freeze({ pattern, canonical })
+		}),
+)
+
+/** Holds pre-compiled bare role-echo regex triples `[lookbehind, lead, word]` per role word. */
+export const CORTEX_ROLE_ECHO_PATTERNS: Readonly<
+	Record<string, readonly [RegExp, RegExp, RegExp]>
+> = Object.freeze(
+	Object.fromEntries(
+		[...CORTEX_CLAIM_ROLE_ECHOES].map((role) => {
+			const escaped = role.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+			return [
+				role,
+				Object.freeze([
+					new RegExp(
+						`(?<=^|[;"'(\\[{,\\n>:]|[,;]\\s+)\\s*${escaped}(?:\\s*(?:is|was|:|=|\\|)\\s*|\\s+)-?\\d`,
+						'giu',
+					),
+					new RegExp(
+						`(^|[;"'(\\[{,\\n>:])\\s*${escaped}(?:\\s*(?:is|was|:|=|\\|)\\s*|\\s+)-?\\d`,
+						'giu',
+					),
+					new RegExp(`\\b${escaped}\\b`, 'iu'),
+				] as const),
+			]
+		}),
+	),
+)

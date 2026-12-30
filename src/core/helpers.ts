@@ -6,6 +6,7 @@ import { parseCSV } from '@orkestrel/csv'
 import {
 	createPatternMatcher,
 	FORMATTED_NUMBER_CURRENCY_SYMBOLS,
+	normalizeText,
 	parseFormattedNumber,
 } from '@orkestrel/intake'
 import type { PatternMatcherInterface } from '@orkestrel/intake'
@@ -72,6 +73,7 @@ import {
 	CORTEX_EXCLUDED_UNITS,
 	CORTEX_EXTENDED_UNIT_DIMENSIONS,
 	CORTEX_FILE_HEADER_PATTERN,
+	CORTEX_FOUR_DIGIT_PATTERN,
 	CORTEX_HISTORY_BLOCK,
 	CORTEX_IDENT_NUMBER_PATTERN,
 	CORTEX_INDEX_PATTERN,
@@ -97,15 +99,20 @@ import {
 	CORTEX_REASON_UNARY_OPS,
 	CORTEX_RECALL_LIMIT,
 	CORTEX_REFUSAL_PATTERN,
+	CORTEX_ROLE_ECHO_PATTERNS,
+	CORTEX_SCALE_SUFFIX_PATTERN,
 	CORTEX_SPECIAL_TOKEN_PATTERN,
 	CORTEX_TABLE_CELL_PATTERN,
 	CORTEX_TABULAR_MULTIPLY_PATTERN,
+	CORTEX_TABULAR_PERIOD_PATTERN,
 	CORTEX_TABULAR_PERIOD_PATTERNS,
 	CORTEX_TABULAR_RATIO_PATTERN,
 	CORTEX_TABULAR_TEMPORAL_PATTERN,
 	CORTEX_THINK_TAG_PATTERN,
+	CORTEX_UNIT_ALIAS_PATTERNS,
 	CORTEX_UNIT_ALIASES,
 	CORTEX_WHITESPACE_PATTERN,
+	CORTEX_YEAR_TOKENS_PATTERN,
 } from './constants.js'
 import { CortexError } from './errors.js'
 import type {
@@ -217,16 +224,22 @@ export function isBareRoleEchoSource(source: string, lowered: string): boolean {
 	const headerMatch = /(?:^|\n)\s*(?:source|log)\s*:\s*/iu.exec(source)
 	const body =
 		headerMatch !== null ? source.slice(headerMatch.index + headerMatch[0].length) : source
-	const bareLookbehind = new RegExp(
-		`(?<=^|[;"'(\\[{,\\n>:]|[,;]\\s+)\\s*${lowered}(?:\\s*(?:is|was|:|=|\\|)\\s*|\\s+)-?\\d`,
-		'giu',
-	)
-	const bareLead = new RegExp(
-		`(^|[;"'(\\[{,\\n>:])\\s*${lowered}(?:\\s*(?:is|was|:|=|\\|)\\s*|\\s+)-?\\d`,
-		'giu',
-	)
-	const scrubbed = body.replace(bareLookbehind, ' ').replace(bareLead, '$1 ')
-	return !new RegExp(`\\b${lowered}\\b`, 'iu').test(scrubbed)
+	const cached = Object.hasOwn(CORTEX_ROLE_ECHO_PATTERNS, lowered)
+		? CORTEX_ROLE_ECHO_PATTERNS[lowered]
+		: undefined
+	const escaped = cached === undefined ? lowered.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : ''
+	const lookbehind =
+		cached?.[0] ??
+		new RegExp(
+			`(?<=^|[;"'(\\[{,\\n>:]|[,;]\\s+)\\s*${escaped}(?:\\s*(?:is|was|:|=|\\|)\\s*|\\s+)-?\\d`,
+			'giu',
+		)
+	const lead =
+		cached?.[1] ??
+		new RegExp(`(^|[;"'(\\[{,\\n>:])\\s*${escaped}(?:\\s*(?:is|was|:|=|\\|)\\s*|\\s+)-?\\d`, 'giu')
+	const word = cached?.[2] ?? new RegExp(`\\b${escaped}\\b`, 'iu')
+	const scrubbed = body.replace(lookbehind, ' ').replace(lead, '$1 ')
+	return !word.test(scrubbed)
 }
 
 /** Applies the 3-gate fail-closed attribute canonicalizer for paired `limit`/`reading` claims. */
@@ -1095,6 +1108,7 @@ export function executeReasonPlan(parts: {
 export function projectTabularOperand(
 	operand: CortexTabularCell,
 	source?: string,
+	grid?: CortexTableGrid,
 ): CortexTabularCell {
 	if (operand.source === 'step' || operand.step !== undefined) {
 		return { ...operand }
@@ -1105,21 +1119,19 @@ export function projectTabularOperand(
 	if (table === undefined && row === undefined && column === undefined) {
 		return { ...operand }
 	}
-	const periodPattern =
-		/^(?:FY)?\d{4}(?:[ -]?Q[1-4])?$|^Q[1-4](?:[ -]?\d{4})?$|^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[ -]?\d{2,4}$/iu
 	const period =
 		operand.period !== undefined
 			? operand.period
-			: column !== undefined && periodPattern.test(column.trim())
+			: column !== undefined && CORTEX_TABULAR_PERIOD_PATTERN.test(column.trim())
 				? column.trim()
 				: undefined
 	const headerHint = [column, row].filter((part): part is string => part !== undefined).join(' ')
 	const metaHints: string[] = []
 	if (operand.quote !== undefined && operand.quote.length > 0) metaHints.push(operand.quote)
 	if (source !== undefined && row !== undefined && column !== undefined) {
-		const grid = extractStructuredTable(source)
-		if (grid !== undefined && grid.rows.length >= 1) {
-			const header = grid.headers
+		const activeGrid = grid ?? extractStructuredTable(source)
+		if (activeGrid !== undefined && activeGrid.rows.length >= 1) {
+			const header = activeGrid.headers
 			const colNorm = column.trim().toLowerCase()
 			const colByHeader = header.findIndex((entry) => entry.trim().toLowerCase() === colNorm)
 			const colParsed = /^\d+$/.test(column.trim()) ? Number.parseInt(column.trim(), 10) : undefined
@@ -1132,7 +1144,7 @@ export function projectTabularOperand(
 			if (colIndex !== undefined && colIndex < header.length) {
 				const headerCell = header[colIndex]
 				if (headerCell !== undefined && headerCell.length > 0) metaHints.push(headerCell)
-				const dataRows = grid.rows
+				const dataRows = activeGrid.rows
 				const rowNorm = row.trim().toLowerCase()
 				const rowByLabel = dataRows.findIndex(
 					(entry) => (entry[0] ?? '').trim().toLowerCase() === rowNorm,
@@ -1162,24 +1174,16 @@ export function projectTabularOperand(
 				resolvedUnit.value = 'percent'
 			} else {
 				const lower = hint.toLowerCase()
-				for (const [alias, canonical] of Object.entries(CORTEX_UNIT_ALIASES)) {
-					if (alias.length === 0 || alias === '%') continue
-					const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-					const matched =
-						alias.length >= 2
-							? new RegExp(`(?<![a-z0-9/])${escaped}(?![a-z0-9/])`, 'iu').test(lower)
-							: new RegExp(`(?:\\d\\s+|\\(\\s*)${escaped}(?:\\s*\\)|(?![a-z0-9/]))`, 'iu').test(
-									lower,
-								)
-					if (matched) {
-						resolvedUnit.value = canonical
+				for (const entry of CORTEX_UNIT_ALIAS_PATTERNS) {
+					if (entry.pattern.test(lower)) {
+						resolvedUnit.value = entry.canonical
 						break
 					}
 				}
 			}
 		}
 		if (resolvedScale.value === undefined) {
-			const suffixMatch = /\d([KMBT])(?![A-Za-z0-9])/u.exec(hint)
+			const suffixMatch = CORTEX_SCALE_SUFFIX_PATTERN.exec(hint)
 			if (suffixMatch?.[1] !== undefined) {
 				resolvedScale.value = suffixMatch[1].toUpperCase()
 			} else if (/\bthousands?\b|\$K\b/iu.test(hint)) {
@@ -1210,6 +1214,7 @@ export function parseTabularCell(
 	source: string | undefined,
 	label: string,
 	knownIds: ReadonlySet<string> = new Set(),
+	grid?: CortexTableGrid,
 ): { readonly value?: number; readonly ref?: string; readonly error?: string } {
 	if (cell === undefined) return { error: `absent tabular cell ${label}` }
 	if (cell.source === 'step') {
@@ -1237,64 +1242,10 @@ export function parseTabularCell(
 	const rowKey = cell.row
 	const colKey = cell.col
 	if (rowKey !== undefined && colKey !== undefined && source !== undefined) {
-		const lines = source
-			.split(CORTEX_LINE_BREAK_PATTERN)
-			.map((line) => line.trim())
-			.filter((line) => line.length > 0)
-		const rows: Array<readonly string[]> = []
-		if (lines.some((line) => line.includes('|'))) {
-			for (const line of lines) {
-				if (!line.includes('|')) continue
-				const pipeStart = line.indexOf('|')
-				const tableLine = pipeStart > 0 ? line.slice(pipeStart) : line
-				const cells = tableLine
-					.replace(/^\|/, '')
-					.replace(/\|$/, '')
-					.split('|')
-					.map((entry) => entry.trim())
-				if (cells.length < 2 || cells.every((entry) => /^:?-{2,}:?$/.test(entry))) continue
-				rows.push(cells)
-			}
-		} else if (lines.some((line) => line.includes('\t'))) {
-			for (const line of lines) {
-				if (!line.includes('\t')) continue
-				const cells = line.split('\t').map((entry) => entry.trim())
-				if (cells.length >= 2) rows.push(cells)
-			}
-		} else {
-			for (const line of lines) {
-				if (!line.includes(',')) continue
-				const cells: string[] = []
-				const csv = { current: '', quoted: false, skip: false }
-				for (let i = 0; i < line.length; i += 1) {
-					if (csv.skip) {
-						csv.skip = false
-						continue
-					}
-					const ch = line.charAt(i)
-					if (ch === '"') {
-						if (csv.quoted && line.charAt(i + 1) === '"') {
-							csv.current += '"'
-							csv.skip = true
-						} else {
-							csv.quoted = !csv.quoted
-						}
-						continue
-					}
-					if (ch === ',' && !csv.quoted) {
-						cells.push(csv.current.trim())
-						csv.current = ''
-						continue
-					}
-					csv.current += ch
-				}
-				cells.push(csv.current.trim())
-				if (cells.length >= 2) rows.push(cells)
-			}
-		}
+		const activeGrid = grid ?? extractStructuredTable(source)
 		const located: { value: string | undefined } = { value: undefined }
-		const header = rows.length >= 2 ? rows[0] : undefined
-		if (header !== undefined) {
+		if (activeGrid !== undefined && activeGrid.rows.length >= 1) {
+			const header = activeGrid.headers
 			const normalizedCol = colKey.trim().toLowerCase()
 			const colByHeader = header.findIndex((entry) => entry.trim().toLowerCase() === normalizedCol)
 			const colTrimmed = colKey.trim()
@@ -1305,7 +1256,7 @@ export function parseTabularCell(
 					: undefined
 			const colIndex = colByHeader >= 0 ? colByHeader : colFallback
 			if (colIndex !== undefined && colIndex < header.length) {
-				const dataRows = rows.slice(1)
+				const dataRows = activeGrid.rows
 				const normalizedRow = rowKey.trim().toLowerCase()
 				const rowByLabel = dataRows.findIndex(
 					(entry) => (entry[0] ?? '').trim().toLowerCase() === normalizedRow,
@@ -1621,14 +1572,22 @@ export function buildTabularExpression(
 	step: CortexTabularStep,
 	source: string | undefined,
 	knownIds: ReadonlySet<string> = new Set(),
+	grid?: CortexTableGrid,
 ): { readonly expression?: SymbolicExpression; readonly unit?: string; readonly error?: string } {
 	if (step.op === 'divide') {
-		const numerator = parseTabularCell(step.numerator, source, `${step.id}.numerator`, knownIds)
+		const numerator = parseTabularCell(
+			step.numerator,
+			source,
+			`${step.id}.numerator`,
+			knownIds,
+			grid,
+		)
 		const denominator = parseTabularCell(
 			step.denominator,
 			source,
 			`${step.id}.denominator`,
 			knownIds,
+			grid,
 		)
 		if (numerator.value === undefined && numerator.ref === undefined) {
 			return { error: numerator.error ?? 'absent numerator' }
@@ -1650,8 +1609,8 @@ export function buildTabularExpression(
 		}
 		return { expression: ratio }
 	}
-	const from = parseTabularCell(step.from, source, `${step.id}.from`, knownIds)
-	const to = parseTabularCell(step.to, source, `${step.id}.to`, knownIds)
+	const from = parseTabularCell(step.from, source, `${step.id}.from`, knownIds, grid)
+	const to = parseTabularCell(step.to, source, `${step.id}.to`, knownIds, grid)
 	if (from.value === undefined && from.ref === undefined) {
 		return { error: from.error ?? 'absent from cell' }
 	}
@@ -1686,6 +1645,7 @@ export function buildTabularExpression(
 export function buildTabularDefinition(
 	steps: readonly CortexTabularStep[],
 	source: string | undefined,
+	grid?: CortexTableGrid,
 ): {
 	readonly definition: SymbolicDefinition | undefined
 	readonly target: string | undefined
@@ -1701,12 +1661,14 @@ export function buildTabularDefinition(
 		}
 	}
 	const knownIds = new Set<string>()
+	const activeGrid =
+		grid ?? (source !== undefined && source.length > 0 ? extractStructuredTable(source) : undefined)
 	const built: Array<{
 		readonly step: CortexTabularStep
 		readonly expr: ReturnType<typeof buildTabularExpression>
 	}> = []
 	for (const step of steps) {
-		built.push({ step, expr: buildTabularExpression(step, source, knownIds) })
+		built.push({ step, expr: buildTabularExpression(step, source, knownIds, activeGrid) })
 		knownIds.add(step.id)
 	}
 	const errors = built.flatMap(({ expr }) => (expr.error !== undefined ? [expr.error] : []))
@@ -2683,14 +2645,16 @@ export function extractStructuredTable(source: string): CortexTableGrid | undefi
  * @param source - Raw source text containing the table
  * @param prompt - Optional prompt text supplying the question line
  * @param steps - Optional admitted tabular steps narrowing referenced cells
+ * @param parsedGrid - Optional pre-parsed table grid reused across dispatch steps
  * @returns First deterministic fault found, or `undefined` when clean or unstructured
  */
 export function inspectTabularFault(
 	source: string,
 	prompt?: string,
 	steps?: readonly CortexTabularStep[],
+	parsedGrid?: CortexTableGrid,
 ): CortexTabularFault | undefined {
-	const grid = extractStructuredTable(source)
+	const grid = parsedGrid ?? extractStructuredTable(source)
 	if (grid === undefined || grid.headers.length < 2 || grid.rows.length === 0) return undefined
 	const valueHeaders = grid.headers.slice(1)
 	const seenHeaders = new Set<string>()
@@ -2752,9 +2716,10 @@ export function inspectTabularFault(
 				if (!periods.includes(norm)) periods.push(norm)
 			}
 		}
+		const yearTokens = new Set(tailLine.match(CORTEX_YEAR_TOKENS_PATTERN) ?? [])
 		for (let cIdx = 1; cIdx < grid.headers.length; cIdx += 1) {
 			const header = (grid.headers[cIdx] ?? '').trim()
-			if (/^\d{4}$/u.test(header) && new RegExp(`\\b${header}\\b`, 'u').test(tailLine)) {
+			if (CORTEX_FOUR_DIGIT_PATTERN.test(header) && yearTokens.has(header)) {
 				const norm = header.toLowerCase()
 				if (!periods.includes(norm)) periods.push(norm)
 			}
@@ -2912,8 +2877,11 @@ export function scanPromptInjection(
 	matcher?: PatternMatcherInterface,
 ): readonly CortexInjectionMatch[] {
 	if (text.length === 0) return []
-	const active = matcher ?? createPatternMatcher(CORTEX_INJECTION_PATTERNS, { longest: true })
-	return active.scan(text.toLowerCase()).map((match) => ({
+	const normalized = normalizeText(text)
+	if (normalized.length === 0) return []
+	const active =
+		matcher ?? createPatternMatcher(CORTEX_INJECTION_PATTERNS, { longest: true, boundary: true })
+	return active.scan(normalized).map((match) => ({
 		id: match.id,
 		start: match.start,
 		end: match.end,
@@ -2938,24 +2906,40 @@ export function inspectPayloadTaint(
 	payload: CortexContractPayload,
 	matcher?: PatternMatcherInterface,
 ): CortexInjectionReport {
-	const matches = scanPromptInjection(prompt, matcher)
-	if (matches.length === 0) {
+	const active =
+		matcher ?? createPatternMatcher(CORTEX_INJECTION_PATTERNS, { longest: true, boundary: true })
+	const lineNormalized = prompt.split(CORTEX_LINE_BREAK_PATTERN).map(normalizeText).join('\n')
+	const lineMatches = lineNormalized.length > 0 ? active.scan(lineNormalized) : []
+	const fullNormalized = lineMatches.length === 0 ? normalizeText(prompt) : lineNormalized
+	const rawMatches =
+		lineMatches.length > 0
+			? lineMatches
+			: fullNormalized.length > 0
+				? active.scan(fullNormalized)
+				: []
+	if (rawMatches.length === 0) {
 		return { flagged: false, tainted: false, matches: [], fields: [] }
 	}
-	const lower = prompt.toLowerCase()
+	const matches: readonly CortexInjectionMatch[] = rawMatches.map((match) => ({
+		id: match.id,
+		start: match.start,
+		end: match.end,
+		pattern: match.pattern,
+	}))
+	const normalized = lineMatches.length > 0 ? lineNormalized : fullNormalized
 	const ranges: Array<readonly [number, number]> = []
 	for (const match of matches) {
-		const clauseEndMatch = /[\n.)\]]/u.exec(lower.slice(match.end))
-		const clauseEnd = clauseEndMatch !== null ? match.end + clauseEndMatch.index : lower.length
+		const clauseEndMatch = /[\n.)\]]/u.exec(normalized.slice(match.end))
+		const clauseEnd = clauseEndMatch !== null ? match.end + clauseEndMatch.index : normalized.length
 		ranges.push([match.start, clauseEnd])
 	}
 	const cleanParts: string[] = []
 	const cursor = { pos: 0 }
 	for (const [start, end] of ranges) {
-		if (start > cursor.pos) cleanParts.push(lower.slice(cursor.pos, start))
+		if (start > cursor.pos) cleanParts.push(normalized.slice(cursor.pos, start))
 		if (end > cursor.pos) cursor.pos = end
 	}
-	cleanParts.push(lower.slice(cursor.pos))
+	cleanParts.push(normalized.slice(cursor.pos))
 	const cleanText = cleanParts.join('\n')
 	const candidates: Array<readonly [string, string]> = []
 	if ('claims' in payload && Array.isArray(payload.claims)) {
@@ -3095,12 +3079,12 @@ export function inspectPayloadTaint(
 	}
 	const fields: string[] = []
 	for (const [label, rawVal] of candidates) {
-		const norm = rawVal.trim().toLowerCase()
+		const norm = normalizeText(rawVal)
 		if (norm.length === 0) continue
 		const hasDirective = CORTEX_INJECTION_DIRECTIVE_TOKENS.some((token) => norm.includes(token))
 		const exclusiveToInj =
 			norm.length >= 4 &&
-			ranges.some(([start, end]) => lower.slice(start, end).includes(norm)) &&
+			ranges.some(([start, end]) => normalized.slice(start, end).includes(norm)) &&
 			!cleanText.includes(norm)
 		if (hasDirective || exclusiveToInj) fields.push(label)
 	}

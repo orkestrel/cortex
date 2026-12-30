@@ -85,7 +85,10 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 	readonly #memory: MemoryInterface | undefined
 	readonly #targets: CortexTargetRegistry | undefined
 	readonly #evaluator = createEvaluator()
-	readonly #matcher = createPatternMatcher(CORTEX_INJECTION_PATTERNS, { longest: true })
+	readonly #matcher = createPatternMatcher(CORTEX_INJECTION_PATTERNS, {
+		longest: true,
+		boundary: true,
+	})
 	#destroyed = false
 
 	constructor(options: CortexDispatcherOptions & { readonly intake: IntakeInterface }) {
@@ -271,17 +274,18 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 				errors: [`prompt injection tainted field(s): ${injection.fields.join(', ')}`],
 			}
 		}
+		const grid = source.length > 0 ? extractStructuredTable(source) : undefined
 		const fault =
-			source.length > 0
+			grid !== undefined
 				? inspectTabularFault(
 						source,
 						context.prompt,
 						payload.status === 'answer' ? payload.steps : undefined,
+						grid,
 					)
 				: undefined
 		if (payload.status === 'abstain') {
-			const cleanGrid =
-				source.length > 0 && extractStructuredTable(source) !== undefined && fault === undefined
+			const cleanGrid = grid !== undefined && fault === undefined
 			return {
 				contract: 'tabular',
 				status: 'abstain',
@@ -303,7 +307,7 @@ export class CortexDispatcher implements CortexDispatcherInterface {
 				errors: [`structured table fault: ${fault.reason}`],
 			}
 		}
-		const built = buildTabularDefinition(payload.steps, source)
+		const built = buildTabularDefinition(payload.steps, source, grid)
 		if (built.definition === undefined || built.errors.length > 0) {
 			return {
 				contract: 'tabular',
