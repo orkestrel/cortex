@@ -27,6 +27,7 @@ const optimizeDeps = {
 		'@orkestrel/agent',
 		'@orkestrel/budget',
 		'@orkestrel/contract',
+		'@orkestrel/csv',
 		'@orkestrel/database',
 		'@orkestrel/emitter',
 		'@orkestrel/intake',
@@ -349,14 +350,17 @@ export function tree(override?: UserConfig): UserConfig {
 	return mergeOverride(project, override)
 }
 
-export function distribution(override?: UserConfig): UserConfig {
+// Run these @orkestrel/study proofs on demand with npm run test:studies;
+// no gate or chain runs them.
+export function studies(override?: UserConfig): UserConfig {
 	const project: UserConfig = {
 		resolve,
 		test: {
-			name: { label: 'distribution', color: 'cyan' },
-			include: ['tests/distribution.test.ts'],
+			name: { label: 'studies', color: 'red' },
+			include: ['tests/studies/**/*.test.ts'],
 			setupFiles: ['./tests/setup.ts'],
 			environment: 'node',
+			browser: { enabled: false },
 			testTimeout: 120_000,
 			hookTimeout: 120_000,
 			fileParallelism: false,
@@ -366,12 +370,12 @@ export function distribution(override?: UserConfig): UserConfig {
 	return mergeOverride(project, override)
 }
 
-export function studies(override?: UserConfig): UserConfig {
+export function distribution(override?: UserConfig): UserConfig {
 	const project: UserConfig = {
 		resolve,
 		test: {
-			name: { label: 'studies', color: 'cyan' },
-			include: ['tests/studies/**/*.test.ts'],
+			name: { label: 'distribution', color: 'cyan' },
+			include: ['tests/distribution.test.ts'],
 			setupFiles: ['./tests/setup.ts'],
 			environment: 'node',
 			testTimeout: 120_000,
@@ -451,8 +455,8 @@ export default defineConfig({
 			setupBrowser,
 			guides,
 			tree,
-			distribution,
 			studies,
+			distribution,
 			probe,
 			benchBrowser,
 		],
