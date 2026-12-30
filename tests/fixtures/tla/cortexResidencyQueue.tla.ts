@@ -7,8 +7,7 @@ interface CortexResidencyQueueState {
 	c1Phase: 'idle' | 'active' | 'done'
 	c2Phase: 'idle' | 'active' | 'done'
 	overBudget: boolean
-	overlapDetected: boolean
-	badRollback: boolean
+	settledOverBudget: boolean
 }
 
 const state: CortexResidencyQueueState = {
@@ -18,13 +17,13 @@ const state: CortexResidencyQueueState = {
 	c1Phase: 'idle',
 	c2Phase: 'idle',
 	overBudget: false,
-	overlapDetected: false,
-	badRollback: false,
+	settledOverBudget: false,
 }
 
 export function startCaller(caller: 'c1' | 'c2'): void {
 	if (caller === 'c1') {
 		if (state.c1Phase !== 'idle' || state.busy) return
+		state.settledOverBudget = false
 		state.previous = state.mode
 		state.busy = true
 		state.mode = 'inspect'
@@ -32,6 +31,7 @@ export function startCaller(caller: 'c1' | 'c2'): void {
 		return
 	}
 	if (state.c2Phase !== 'idle' || state.busy) return
+	state.settledOverBudget = false
 	state.previous = state.mode
 	state.busy = true
 	state.mode = 'inspect'
@@ -46,10 +46,9 @@ export function flagOverBudget(): void {
 export function finishCaller(caller: 'c1' | 'c2'): void {
 	if (caller === 'c1') {
 		if (state.c1Phase !== 'active') return
-		if (state.c2Phase === 'active') state.overlapDetected = true
 		if (state.overBudget) {
 			state.mode = state.previous
-			if (state.mode !== state.previous) state.badRollback = true
+			state.settledOverBudget = true
 		}
 		state.overBudget = false
 		state.busy = false
@@ -57,10 +56,9 @@ export function finishCaller(caller: 'c1' | 'c2'): void {
 		return
 	}
 	if (state.c2Phase !== 'active') return
-	if (state.c1Phase === 'active') state.overlapDetected = true
 	if (state.overBudget) {
 		state.mode = state.previous
-		if (state.mode !== state.previous) state.badRollback = true
+		state.settledOverBudget = true
 	}
 	state.overBudget = false
 	state.busy = false
@@ -68,9 +66,9 @@ export function finishCaller(caller: 'c1' | 'c2'): void {
 }
 
 export function noConcurrentTransition(): boolean {
-	return !state.overlapDetected
+	return !(state.c1Phase === 'active' && state.c2Phase === 'active')
 }
 
 export function modeRollbackOnOverBudget(): boolean {
-	return !state.badRollback
+	return !state.settledOverBudget || state.mode === state.previous
 }

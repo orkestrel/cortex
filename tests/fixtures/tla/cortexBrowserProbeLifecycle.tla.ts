@@ -1,16 +1,15 @@
-// Traces: src/browser/CortexBrowser.ts:179-299
+// Traces: src/browser/CortexBrowser.ts:179-301
 
 interface CortexBrowserProbeLifecycleState {
 	closed: boolean
 	active: boolean
 	inflight: number
 	releaseQueued: boolean
-	instanceDestroyed: boolean
+	inflightAtDestroy: number
+	destroyCount: number
+	closedAtAcquire: boolean
 	c1Phase: 'idle' | 'active' | 'done'
 	c2Phase: 'idle' | 'active' | 'done'
-	spawnedAfterClose: boolean
-	destroyedWhileInflight: boolean
-	doubleDestroyed: boolean
 }
 
 const state: CortexBrowserProbeLifecycleState = {
@@ -18,16 +17,14 @@ const state: CortexBrowserProbeLifecycleState = {
 	active: false,
 	inflight: 0,
 	releaseQueued: false,
-	instanceDestroyed: false,
+	inflightAtDestroy: 0,
+	destroyCount: 0,
+	closedAtAcquire: false,
 	c1Phase: 'idle',
 	c2Phase: 'idle',
-	spawnedAfterClose: false,
-	destroyedWhileInflight: false,
-	doubleDestroyed: false,
 }
 
 export function beginCall(caller: 'c1' | 'c2'): void {
-	const closedBefore = state.closed
 	if (state.closed || state.releaseQueued || state.inflight >= 1) return
 	if (caller === 'c1') {
 		if (state.c1Phase !== 'idle') return
@@ -37,9 +34,9 @@ export function beginCall(caller: 'c1' | 'c2'): void {
 		state.c2Phase = 'active'
 	}
 	if (!state.active) {
-		if (closedBefore) state.spawnedAfterClose = true
+		state.closedAtAcquire = state.closed
 		state.active = true
-		state.instanceDestroyed = false
+		state.destroyCount = 0
 	}
 	state.inflight += 1
 }
@@ -61,13 +58,11 @@ export function triggerRelease(): void {
 }
 
 export function finishRelease(): void {
-	const inflightBefore = state.inflight
 	if (!state.releaseQueued || state.inflight > 0) return
-	if (inflightBefore > 0) state.destroyedWhileInflight = true
-	if (state.instanceDestroyed) state.doubleDestroyed = true
+	state.inflightAtDestroy = state.inflight
+	state.destroyCount += 1
 	state.active = false
 	state.releaseQueued = false
-	state.instanceDestroyed = true
 }
 
 export function triggerDestroy(): void {
@@ -79,13 +74,13 @@ export function triggerDestroy(): void {
 }
 
 export function noDestroyWhileInflight(): boolean {
-	return !state.destroyedWhileInflight
+	return state.inflightAtDestroy === 0
 }
 
 export function noSpawnAfterDestroy(): boolean {
-	return !state.spawnedAfterClose
+	return !state.closedAtAcquire
 }
 
 export function noDoubleDestroy(): boolean {
-	return !state.doubleDestroyed
+	return state.destroyCount <= 1
 }

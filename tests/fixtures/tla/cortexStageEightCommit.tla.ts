@@ -10,7 +10,7 @@ interface CortexStageEightCommitState {
 	retractAborted: boolean
 	retractFailed: boolean
 	retractsDone: 0 | 1 | 2 | 3
-	committedWhileStopped: boolean
+	stoppedAtCommit: boolean
 }
 
 const state: CortexStageEightCommitState = {
@@ -23,7 +23,7 @@ const state: CortexStageEightCommitState = {
 	retractAborted: false,
 	retractFailed: false,
 	retractsDone: 0,
-	committedWhileStopped: false,
+	stoppedAtCommit: false,
 }
 
 export function prepareClaims(): void {
@@ -44,9 +44,8 @@ export function markPartial(): void {
 
 export function commitEpisode(): void {
 	if (!state.prepared || state.filePhase !== 'idle') return
-	const stoppedBefore = state.aborted || state.partial
 	if (state.aborted || state.partial) return
-	if (stoppedBefore) state.committedWhileStopped = true
+	state.stoppedAtCommit = state.aborted || state.partial
 	state.episodeWritten = true
 	state.claimsWritten = true
 	state.filePhase = 'committed'
@@ -97,7 +96,7 @@ export function settleAbortedRetract(): void {
 }
 
 export function noCommitOnAbortOrPartial(): boolean {
-	return !state.committedWhileStopped
+	return !state.stoppedAtCommit
 }
 
 export function noClaimsWithoutEpisode(): boolean {

@@ -87,8 +87,8 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			}),
 			Object.freeze({
 				target: 'noDoubleDestroy',
-				from: 'state.releaseQueued = false',
-				to: '// mutant: leave releaseQueued set',
+				from: '\tstate.releaseQueued = false\n',
+				to: '',
 			}),
 		]),
 	}),
@@ -110,8 +110,8 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			}),
 			Object.freeze({
 				target: 'residencyRestoredWhenHealthy',
-				from: "state.mode = 'chat'",
-				to: '// mutant: skip mode restore',
+				from: "\t\t\tstate.mode = 'chat'\n",
+				to: '',
 			}),
 			Object.freeze({
 				target: 'restoreCalledAtMostOnce',
@@ -134,8 +134,8 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			}),
 			Object.freeze({
 				target: 'modeRollbackOnOverBudget',
-				from: 'state.mode = state.previous\n\t\t\tif (state.mode !== state.previous) state.badRollback = true',
-				to: 'if (state.mode !== state.previous) state.badRollback = true',
+				from: "\t\tif (state.overBudget) {\n\t\t\tstate.mode = state.previous\n\t\t\tstate.settledOverBudget = true\n\t\t}\n\t\tstate.overBudget = false\n\t\tstate.busy = false\n\t\tstate.c1Phase = 'done'",
+				to: "\t\tif (state.overBudget) {\n\t\t\tstate.settledOverBudget = true\n\t\t}\n\t\tstate.overBudget = false\n\t\tstate.busy = false\n\t\tstate.c1Phase = 'done'",
 			}),
 		]),
 	}),
@@ -152,8 +152,8 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		controls: Object.freeze([
 			Object.freeze({
 				target: 'noCommitOnAbortOrPartial',
-				from: 'if (state.aborted || state.partial) return',
-				to: '// mutant: skip abort and partial guard',
+				from: '\tif (state.aborted || state.partial) return\n',
+				to: '',
 			}),
 			Object.freeze({
 				target: 'noClaimsWithoutEpisode',
@@ -186,8 +186,8 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			}),
 			Object.freeze({
 				target: 'idleAfterLastExit',
-				from: "if (state.activeCount === 0 && state.phase !== 'closed') {\n\t\tstate.phase = 'idle'\n\t}",
-				to: '// mutant: leave active after last exit',
+				from: "\tif (state.activeCount === 0 && state.phase !== 'closed') {\n\t\tstate.phase = 'idle'\n\t}\n",
+				to: '',
 			}),
 		]),
 	}),

@@ -1,4 +1,6 @@
-// Traces: src/core/cortex/Cortex.ts:419-1099
+// Traces: src/core/cortex/Cortex.ts:419-472
+// Traces: src/core/cortex/Cortex.ts:1024-1030
+// Traces: src/core/cortex/Cortex.ts:1063-1087
 
 interface CortexTurnConcurrencyState {
 	phase: 'idle' | 'active' | 'closed'
@@ -7,8 +9,7 @@ interface CortexTurnConcurrencyState {
 	c2Active: boolean
 	c1Done: boolean
 	c2Done: boolean
-	concurrencyFault: boolean
-	startedAfterClosed: boolean
+	startedPhase: 'none' | 'idle' | 'active' | 'closed'
 }
 
 const state: CortexTurnConcurrencyState = {
@@ -18,12 +19,10 @@ const state: CortexTurnConcurrencyState = {
 	c2Active: false,
 	c1Done: false,
 	c2Done: false,
-	concurrencyFault: false,
-	startedAfterClosed: false,
+	startedPhase: 'none',
 }
 
 export function startTurn(caller: 'c1' | 'c2'): void {
-	const wasClosed = state.phase === 'closed'
 	if (state.phase === 'closed' || state.activeCount > 0) return
 	if (caller === 'c1') {
 		if (state.c1Active || state.c1Done) return
@@ -32,9 +31,8 @@ export function startTurn(caller: 'c1' | 'c2'): void {
 		if (state.c2Active || state.c2Done) return
 		state.c2Active = true
 	}
-	if (wasClosed) state.startedAfterClosed = true
+	state.startedPhase = state.phase
 	state.activeCount += 1
-	if (state.activeCount > 1) state.concurrencyFault = true
 	state.phase = 'active'
 }
 
@@ -60,11 +58,11 @@ export function closeInstance(): void {
 }
 
 export function atMostOneActiveTurn(): boolean {
-	return !state.concurrencyFault
+	return state.activeCount <= 1
 }
 
 export function noStartAfterClosed(): boolean {
-	return !state.startedAfterClosed
+	return state.startedPhase !== 'closed'
 }
 
 export function idleAfterLastExit(): boolean {
