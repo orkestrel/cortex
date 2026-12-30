@@ -569,7 +569,7 @@ describe('core helpers', () => {
 			const skipSchema = Reflect.get(Object(props), 'skip')
 			const missSchema = Reflect.get(Object(props), 'miss')
 			expect(Reflect.get(Object(skipSchema), 'maxItems')).toBe(12)
-			expect(Reflect.get(Object(skipSchema), 'uniqueItems')).toBeUndefined()
+			expect(Reflect.get(Object(skipSchema), 'uniqueItems')).toBe(true)
 			expect(Reflect.get(Object(missSchema), 'maxItems')).toBe(4)
 			expect(Reflect.get(Object(missSchema), 'uniqueItems')).toBeUndefined()
 		}

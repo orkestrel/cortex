@@ -338,6 +338,7 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 					type: 'array',
 					items: Object.freeze({ type: 'string', maxLength: 16 }),
 					maxItems: 12,
+					uniqueItems: true,
 				}),
 				miss: Object.freeze({
 					type: 'array',
@@ -407,6 +408,7 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 					type: 'array',
 					items: Object.freeze({ type: 'string', maxLength: 16 }),
 					maxItems: 12,
+					uniqueItems: true,
 				}),
 				miss: Object.freeze({
 					type: 'array',
@@ -451,6 +453,7 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 					type: 'array',
 					items: Object.freeze({ type: 'string', maxLength: 16 }),
 					maxItems: 12,
+					uniqueItems: true,
 				}),
 				miss: Object.freeze({
 					type: 'array',
@@ -523,6 +526,7 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 					type: 'array',
 					items: Object.freeze({ type: 'string', maxLength: 16 }),
 					maxItems: 12,
+					uniqueItems: true,
 				}),
 				miss: Object.freeze({
 					type: 'array',
@@ -571,6 +575,7 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 					type: 'array',
 					items: Object.freeze({ type: 'string', maxLength: 16 }),
 					maxItems: 12,
+					uniqueItems: true,
 				}),
 				miss: Object.freeze({
 					type: 'array',
@@ -597,6 +602,7 @@ export const CORTEX_REASON_BRANCH_LIST: ReadonlyArray<Readonly<Record<string, un
 					type: 'array',
 					items: Object.freeze({ type: 'string', maxLength: 16 }),
 					maxItems: 12,
+					uniqueItems: true,
 				}),
 				miss: Object.freeze({
 					type: 'array',
