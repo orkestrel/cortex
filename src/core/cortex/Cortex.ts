@@ -1353,6 +1353,7 @@ export class Cortex implements CortexInterface {
 				tokens: this.#prefix.recall ?? CORTEX_RECALL_LIMIT,
 				signal,
 				...(queryVector ? { text } : {}),
+				...(input.filter !== undefined ? { filter: input.filter } : {}),
 			},
 		)
 		if (recall.recollection.entries.length === 0 && subjects.length === 0) return undefined

@@ -9,6 +9,7 @@ import type {
 	RecollectionEntry,
 } from '@orkestrel/agent'
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
+import type { Condition } from '@orkestrel/database'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type { IntakeInterface } from '@orkestrel/intake'
 import type {
@@ -767,6 +768,10 @@ export interface CortexRecallBridgeOptions {
 	readonly limit?: number
 	/** Default final score floor passed to `store.search()`. */
 	readonly floor?: number
+	/** Default graph-expansion hop count in `0..MAXIMUM_MEMORY_HOPS` passed to `memory.recall()`. */
+	readonly hops?: number
+	/** Strict `>` vector-arm admission ceiling; finite or `+Infinity`, canonicalizing `-0` to `0`. */
+	readonly ceiling?: number
 }
 
 /** Configures the `MemoryRecall` to `Recollection` bridge without coupling memory to agent. */
@@ -777,6 +782,10 @@ export interface CortexRecallOptions {
 	readonly provenance?: Readonly<Record<string, CortexProvenance>>
 	/** Optional semantic query text forwarded to `VectorStoreInterface.search()`. */
 	readonly text?: string
+	/** Optional graph-expansion hop override in `0..MAXIMUM_MEMORY_HOPS`; `0` overrides the constructor default. */
+	readonly hops?: number
+	/** Optional structured filter forwarded verbatim to `VectorStoreInterface.search()`. */
+	readonly filter?: readonly Condition[]
 }
 
 /** Bundles raw `@orkestrel/memory` recall data with its sorted `@orkestrel/agent` recollection. */
@@ -871,6 +880,7 @@ export interface CortexTurnInput {
 	readonly workflows?: CortexWorkflowRegistry
 	readonly targets?: CortexTargetRegistry
 	readonly limit?: CortexLimitSpec
+	readonly filter?: readonly Condition[]
 }
 
 /** Configures per-turn overrides reusing `@orkestrel/budget`, `@orkestrel/agent`, and `@orkestrel/workflow` contracts. */

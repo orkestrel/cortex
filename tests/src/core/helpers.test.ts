@@ -99,6 +99,15 @@ describe('core helpers', () => {
 		expect(resolvePhysicalDimension('kPa')).toBe('pressure')
 		expect(resolvePhysicalDimension('psi')).toBe('pressure')
 		expect(resolvePhysicalDimension('kg')).toBe('mass')
+		expect(resolvePhysicalDimension('ml')).toBe('volume')
+		expect(resolvePhysicalDimension('mL')).toBe('volume')
+		expect(resolvePhysicalDimension('ML')).toBeUndefined()
+		expect(resolvePhysicalDimension('mm')).toBe('length')
+		expect(resolvePhysicalDimension('Mm')).toBeUndefined()
+		expect(resolvePhysicalDimension('Ms')).toBeUndefined()
+		expect(resolvePhysicalDimension('mV')).toBe('voltage')
+		expect(resolvePhysicalDimension('mA')).toBeUndefined()
+		expect(resolvePhysicalDimension('MW')).toBe('power')
 		for (const excluded of [
 			'm',
 			'ft',

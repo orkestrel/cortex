@@ -12,7 +12,7 @@ import {
 } from '@orkestrel/intake'
 import type { PatternMatcherInterface } from '@orkestrel/intake'
 import {
-	QUANTITY_ALIASES,
+	parseQuantityUnit,
 	renderAccount,
 	renderProse,
 	scanAccountNarration,
@@ -163,13 +163,14 @@ export function normalizeUnit(raw: string): string | undefined {
 
 /** Resolves one unique physical dimension for a unit string, refusing excluded and non-physical units. */
 export function resolvePhysicalDimension(raw: string): string | undefined {
-	const key = raw.trim().toLowerCase()
+	const trimmed = raw.trim()
+	const key = trimmed.toLowerCase()
 	if (key.length === 0 || CORTEX_EXCLUDED_UNITS.has(key)) return undefined
 	const canonical = normalizeUnit(raw)
 	if (canonical !== undefined && CORTEX_EXCLUDED_UNITS.has(canonical.toLowerCase())) {
 		return undefined
 	}
-	const interpretUnit = Object.hasOwn(QUANTITY_ALIASES, key) ? QUANTITY_ALIASES[key] : undefined
+	const interpretUnit = parseQuantityUnit(trimmed)
 	if (interpretUnit !== undefined) {
 		const dim = interpretUnit.dimension
 		if (dim === 'count' || dim === 'ratio' || dim === 'currency') return undefined

@@ -8,6 +8,7 @@ import {
 	optionalOption,
 	resolveOptionFields,
 } from '@orkestrel/contract'
+import { MAXIMUM_MEMORY_HOPS } from '@orkestrel/memory'
 import type {
 	MemoryClaim,
 	MemoryEdge,
@@ -50,6 +51,8 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 	readonly #store: VectorStoreInterface | undefined
 	readonly #limit: number | undefined
 	readonly #floor: number | undefined
+	readonly #hops: number | undefined
+	readonly #ceiling: number | undefined
 
 	constructor(memory: MemoryInterface, options?: CortexRecallBridgeOptions) {
 		this.#memory = memory
@@ -57,6 +60,8 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 			this.#store = undefined
 			this.#limit = undefined
 			this.#floor = undefined
+			this.#hops = undefined
+			this.#ceiling = undefined
 			return
 		}
 		const resolved = resolveOptionFields(
@@ -70,6 +75,14 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 					(value: unknown): value is number => isNonNegativeInteger(value) && value >= 1,
 				),
 				floor: optionalOption((value: unknown): value is number => isFiniteNumber(value)),
+				hops: optionalOption(
+					(value: unknown): value is number =>
+						isNonNegativeInteger(value) && value <= MAXIMUM_MEMORY_HOPS,
+				),
+				ceiling: optionalOption(
+					(value: unknown): value is number =>
+						typeof value === 'number' && !Number.isNaN(value) && value !== Number.NEGATIVE_INFINITY,
+				),
 			},
 			{
 				door: 'CortexRecallBridge',
@@ -79,6 +92,9 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 		this.#store = resolved.store
 		this.#limit = resolved.limit
 		this.#floor = resolved.floor
+		this.#hops = resolved.hops
+		this.#ceiling =
+			resolved.ceiling === undefined ? undefined : resolved.ceiling === 0 ? 0 : resolved.ceiling
 	}
 
 	/** Recalls claims and edges from memory and projects them into a sorted recollection. */
@@ -86,12 +102,23 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 		query: MemoryRecallQuery,
 		options?: CortexRecallOptions,
 	): Promise<CortexRecallResult> {
+		if (
+			options?.hops !== undefined &&
+			(!isNonNegativeInteger(options.hops) || options.hops > MAXIMUM_MEMORY_HOPS)
+		) {
+			refuseCortexOption(
+				{ reason: 'invalid', path: ['hops'], received: options.hops },
+				'CortexRecallBridge',
+			)
+		}
 		const memoryLimit = options?.limit ?? query.limit
 		const vectorLimit = options?.limit ?? query.limit ?? this.#limit
+		const hops = options?.hops ?? query.hops ?? this.#hops
 		const signal = options?.signal ?? query.signal
 		const raw = await this.#memory.recall({
 			subjects: query.subjects,
 			...(memoryLimit !== undefined ? { limit: memoryLimit } : {}),
+			...(hops !== undefined && hops > 0 ? { hops } : {}),
 			...(signal !== undefined ? { signal } : {}),
 		})
 		const memoryProvenance = this.#buildProvenance(raw, options?.provenance)
@@ -101,14 +128,21 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 			provenance: memoryProvenance,
 		})
 		const text = options?.text
-		if (this.#store === undefined || text === undefined || text.length === 0) {
+		if (
+			this.#store === undefined ||
+			text === undefined ||
+			text.length === 0 ||
+			(this.#ceiling !== undefined && !Number.isFinite(this.#ceiling))
+		) {
 			return { raw, recollection: memoryRecollection, provenance: memoryProvenance }
 		}
 		const matches = await this.#store.search(
 			{ text },
 			{
+				...(this.#ceiling !== undefined ? { mode: 'vector' } : {}),
 				...(vectorLimit !== undefined ? { limit: vectorLimit } : {}),
 				...(this.#floor !== undefined ? { floor: this.#floor } : {}),
+				...(options?.filter !== undefined ? { filter: options.filter } : {}),
 				...(signal !== undefined ? { signal } : {}),
 			},
 		)
@@ -121,6 +155,7 @@ export class CortexRecallBridge implements CortexRecallBridgeInterface {
 		const vectorProvenance: Array<readonly [string, CortexProvenance]> = []
 		const seenVectorKeys = new Set<string>()
 		for (const match of matches) {
+			if (this.#ceiling !== undefined && !(match.score > this.#ceiling)) continue
 			const entry = formatVectorMatch(match)
 			if (entry === undefined) continue
 			const cost = estimateTokens(`### ${entry.name}\n${entry.content}\n`)
