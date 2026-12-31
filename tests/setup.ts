@@ -86,6 +86,68 @@ export function buildOptionsProvider(reply: string, seenOpts: unknown[]): Provid
 	}
 }
 
+export function buildSequenceOptionsProvider(
+	replies: readonly string[],
+	seenOpts: unknown[],
+	seenRoles: string[],
+	role: string,
+): ProviderInterface {
+	const state = { index: 0 }
+	return {
+		id: `seq-${role}`,
+		name: `Seq ${role}`,
+		model: 'test-1b',
+		generate: async (_messages, _signal, _tools, options) => {
+			seenRoles.push(`${role}:generate`)
+			seenOpts.push(options)
+			const selected = replies[Math.min(state.index, replies.length - 1)] ?? ''
+			state.index += 1
+			return { content: selected, usage: { prompt: 10, completion: 5, total: 15 } }
+		},
+		stream: async function* (
+			_messages,
+			_signal,
+			_tools,
+			options,
+		): AsyncGenerator<ProviderDelta, ProviderResult> {
+			seenRoles.push(`${role}:stream`)
+			seenOpts.push(options)
+			const selected = replies[Math.min(state.index, replies.length - 1)] ?? ''
+			state.index += 1
+			yield { channel: 'content', text: selected }
+			return { content: selected, usage: { prompt: 10, completion: 5, total: 15 } }
+		},
+	}
+}
+
+export function buildToolOptionsProvider(
+	state: { step: number },
+	seenRoles: string[],
+	role: string,
+): ProviderInterface {
+	return {
+		id: `tool-${role}`,
+		name: `Tool ${role}`,
+		model: 'test-1b',
+		generate: async () => {
+			seenRoles.push(`${role}:generate`)
+			return { content: 'unused' }
+		},
+		stream: async function* (): AsyncGenerator<ProviderDelta, ProviderResult> {
+			seenRoles.push(`${role}:stream`)
+			if (state.step === 0) {
+				state.step += 1
+				return {
+					content: '',
+					tools: [{ id: 'tc-1', name: 'echo', arguments: { value: 'hi' } }],
+				}
+			}
+			yield { channel: 'content', text: 'Direct tool reply' }
+			return { content: 'Direct tool reply' }
+		},
+	}
+}
+
 export function buildTestJudge(): JudgeInterface {
 	return {
 		id: 'test-judge',

@@ -640,4 +640,77 @@ describe('core validators', () => {
 			}),
 		).toBe(false)
 	})
+
+	it('enforces CORTEX_REASON_IDENT_PATTERN on step ids and numeric/logic in keys without altering other kinds or operands', () => {
+		// Step ids must match ASCII identifier syntax.
+		expect(isCortexReasonStep(['t1', 'ceil', 'n1'])).toBe(true)
+		expect(isCortexReasonStep(['n 1', 'ceil', 'n1'])).toBe(false)
+		expect(isCortexReasonStep(['1n', 'ceil', 'n1'])).toBe(false)
+		expect(isCortexReasonStep(['n1,', 'ceil', 'n1'])).toBe(false)
+		// Operands remain governed by census refusal rather than admission pattern.
+		expect(isCortexReasonStep(['t1', 'ceil', 'n1,'])).toBe(true)
+		expect(isCortexReasonStep(['t1', 'add', 'n1', 'n 2'])).toBe(true)
+
+		// math / quantitative / logical reject non-identifier `in` keys.
+		expect(
+			isCortexReasonPayload({
+				kind: 'math',
+				in: { 'n 1': '10' },
+				skip: [],
+				miss: [],
+				steps: [['t1', 'ceil', 'n 1']],
+				out: 't1',
+			}),
+		).toBe(false)
+		expect(
+			isCortexReasonPayload({
+				kind: 'quantitative',
+				in: { '1n': '10' },
+				skip: [],
+				miss: [],
+				agg: 'sum',
+				factors: [{ id: 'f-1', from: 'static', val: 1 }],
+			}),
+		).toBe(false)
+		expect(
+			isCortexReasonPayload({
+				kind: 'logical',
+				in: { 'n1,': '10' },
+				skip: [],
+				miss: [],
+				rules: [],
+			}),
+		).toBe(false)
+		// `from: 'static'` and non-ident `factors[*].id` / `rules[*].id` remain admitted.
+		expect(
+			isCortexReasonPayload({
+				kind: 'quantitative',
+				in: { alpha: '10' },
+				skip: [],
+				miss: [],
+				agg: 'sum',
+				factors: [{ id: 'f-1', from: 'static', val: 1 }],
+			}),
+		).toBe(true)
+		// deductive and apply keep existing non-pattern `in` key admission.
+		expect(
+			isCortexReasonPayload({
+				kind: 'deductive',
+				in: { 'door-3': 'open' },
+				skip: [],
+				miss: [],
+				facts: [],
+				deductions: [],
+			}),
+		).toBe(true)
+		expect(
+			isCortexReasonPayload({
+				kind: 'apply',
+				in: { 'k-1': '10' },
+				skip: [],
+				miss: [],
+				defId: 'def-1',
+			}),
+		).toBe(true)
+	})
 })

@@ -66,6 +66,7 @@ import {
 	CORTEX_NUMERIC_POLICY_PATTERN,
 	CORTEX_PREFIX_LIMIT,
 	CORTEX_REASON_BRANCH_SCHEMAS,
+	CORTEX_REASON_CLOSURE,
 	CORTEX_RECALL_LIMIT,
 	CORTEX_ROUTE_QUESTION,
 	CORTEX_SCHEMAS,
@@ -93,6 +94,7 @@ import { CortexRecallBridge } from '../recalls/CortexRecallBridge.js'
 import type {
 	CortexAdapterMap,
 	CortexAdmitted,
+	CortexClosureRule,
 	CortexContractKey,
 	CortexContractResult,
 	CortexDefinitionRegistry,
@@ -154,6 +156,7 @@ export class Cortex implements CortexInterface {
 	readonly #emitter: Emitter<CortexEventMap>
 	readonly #abort: AbortInterface
 	readonly #provider: ProviderInterface
+	readonly #direct: ProviderInterface | undefined
 	readonly #judge: JudgeInterface | undefined
 	readonly #memory: MemoryInterface
 	readonly #intake: IntakeInterface
@@ -208,6 +211,10 @@ export class Cortex implements CortexInterface {
 				),
 				error: optionalOption((value: unknown): value is EmitterErrorHandler => isFunction(value)),
 				provider: requiredOption(
+					(value: unknown): value is ProviderInterface =>
+						isObject(value) && isFunction(Reflect.get(value, 'stream')),
+				),
+				direct: optionalOption(
 					(value: unknown): value is ProviderInterface =>
 						isObject(value) && isFunction(Reflect.get(value, 'stream')),
 				),
@@ -300,6 +307,7 @@ export class Cortex implements CortexInterface {
 			...(resolved.signal !== undefined ? { signal: resolved.signal } : {}),
 		})
 		this.#provider = resolved.provider
+		this.#direct = resolved.direct
 		this.#judge = resolved.judge
 		this.#memory = resolved.memory
 		this.#ownsIntake = resolved.intake === undefined
@@ -562,6 +570,7 @@ export class Cortex implements CortexInterface {
 				!tracker.swapped &&
 				this.#residency !== undefined &&
 				activeAdapter !== undefined &&
+				(isString(activeAdapter) || activeAdapter.length > 0) &&
 				this.mode === 'chat'
 			) {
 				await this.#enterResidency('switch', turnSignal)
@@ -629,6 +638,12 @@ export class Cortex implements CortexInterface {
 				if (delegated.error !== undefined) errors.push(delegated.error)
 			} else {
 				const passRole: CortexPassRole = activeContract !== undefined ? 'plan' : 'direct'
+				const turnProvider =
+					passRole === 'direct' && this.#direct !== undefined ? this.#direct : this.#provider
+				const activeClosure: CortexClosureRule | undefined =
+					activeContract === 'reason' && options?.schema === undefined
+						? CORTEX_REASON_CLOSURE
+						: undefined
 				const current: Message[] = [...builtPrompt.messages]
 				for (let step = 0; step <= maxTurns; step += 1) {
 					const role: CortexPassRole = step === 0 ? passRole : 'tool'
@@ -646,8 +661,9 @@ export class Cortex implements CortexInterface {
 						think: options?.think,
 						adapter: activeAdapter,
 						schema: activeSchema,
+						closure: activeClosure,
 					})
-					const generator = this.#provider.stream(
+					const generator = turnProvider.stream(
 						current,
 						turnSignal,
 						this.#tools.definitions(),
@@ -793,6 +809,7 @@ export class Cortex implements CortexInterface {
 							priorErrors: initialProved.dispatch.errors,
 							messages: builtPrompt.messages,
 							adapter: activeAdapter,
+							closure: options?.schema === undefined ? CORTEX_REASON_CLOSURE : undefined,
 							think: options?.think,
 							input,
 							episodeId,
@@ -915,6 +932,7 @@ export class Cortex implements CortexInterface {
 				dispatch: proved.dispatch,
 				settled: proved.settled,
 				hasWorkflow: tracker.workflowOutcome !== undefined,
+				hasAdapterOverride: options?.adapter !== undefined,
 				content: tracker.content,
 				messages: builtPrompt.messages,
 				signal: turnSignal,
@@ -1210,9 +1228,10 @@ export class Cortex implements CortexInterface {
 		override: string | readonly string[] | undefined,
 	): string | readonly string[] | undefined {
 		if (override !== undefined) return override
-		if (contract !== undefined) return this.#adapters[contract]
-		if (route === 'adapter') return this.#adapters.module
-		return undefined
+		const hasAdapters = Object.keys(this.#adapters).length > 0
+		if (contract !== undefined) return this.#adapters[contract] ?? (hasAdapters ? [] : undefined)
+		if (route === 'adapter') return this.#adapters.module ?? (hasAdapters ? [] : undefined)
+		return hasAdapters ? [] : undefined
 	}
 
 	async #resolveRoute(
@@ -1760,6 +1779,7 @@ export class Cortex implements CortexInterface {
 		readonly priorErrors: readonly string[]
 		readonly messages: readonly Message[]
 		readonly adapter: string | readonly string[] | undefined
+		readonly closure: CortexClosureRule | undefined
 		readonly think: boolean | undefined
 		readonly input: CortexTurnInput
 		readonly episodeId: string
@@ -1797,6 +1817,7 @@ export class Cortex implements CortexInterface {
 			think: parts.think,
 			adapter: parts.adapter,
 			schema,
+			closure: parts.closure,
 		})
 		const repaired = await this.#provider.generate(
 			[
@@ -1847,6 +1868,7 @@ export class Cortex implements CortexInterface {
 			  }
 			| undefined
 		readonly hasWorkflow: boolean
+		readonly hasAdapterOverride: boolean
 		readonly content: string
 		readonly messages: readonly Message[]
 		readonly signal: AbortSignal
@@ -1969,6 +1991,9 @@ export class Cortex implements CortexInterface {
 			return { content: rendered.account, narration: account, readback, usage: undefined }
 		}
 		const narrateStart = performance.now()
+		const unadapted = Object.keys(this.#adapters).length > 0 || parts.hasAdapterOverride
+		const emptyAdapter: readonly string[] = []
+		const narrateOptions = unadapted ? { adapter: emptyAdapter } : undefined
 		const narrated = await this.#provider.generate(
 			[
 				...parts.messages,
@@ -1979,6 +2004,8 @@ export class Cortex implements CortexInterface {
 				},
 			],
 			parts.signal,
+			undefined,
+			narrateOptions,
 		)
 		const narrateElapsed = Math.max(0, performance.now() - narrateStart)
 		if (narrated.usage !== undefined && parts.budget !== undefined) {
@@ -1987,6 +2014,7 @@ export class Cortex implements CortexInterface {
 		parts.passes.push({
 			index: parts.passes.length,
 			role: 'narrate',
+			...(unadapted ? { adapter: emptyAdapter } : {}),
 			...(narrated.adapter !== undefined ? { served: narrated.adapter } : {}),
 			elapsed: narrateElapsed,
 			...(narrated.usage !== undefined ? { usage: narrated.usage } : {}),

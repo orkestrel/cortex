@@ -36,6 +36,7 @@ import {
 	CORTEX_REASON_BINARY_OPS,
 	CORTEX_REASON_CATEGORIES,
 	CORTEX_REASON_COMPARISONS,
+	CORTEX_REASON_IDENT_PATTERN,
 	CORTEX_REASON_UNARY_OPS,
 	CORTEX_STAGES,
 	CORTEX_STATES,
@@ -302,7 +303,12 @@ export function isCortexTabularPayload(value: unknown): value is CortexTabularPa
 export function isCortexReasonStep(value: unknown): value is CortexReasonStep {
 	const result = attempt(() => {
 		if (!isArray(value)) return false
-		if (!isSafeIdentifier(value[0]) || !isString(value[1]) || !isSafeIdentifier(value[2])) {
+		if (
+			!isSafeIdentifier(value[0]) ||
+			!CORTEX_REASON_IDENT_PATTERN.test(value[0]) ||
+			!isString(value[1]) ||
+			!isSafeIdentifier(value[2])
+		) {
 			return false
 		}
 		if (CORTEX_REASON_UNARY_OPS.has(value[1])) return value.length === 3
@@ -401,9 +407,14 @@ export function isCortexReasonPayload(value: unknown): value is CortexReasonPayl
 		if (!isString(value['kind']) || !CORTEX_REASON_CATEGORIES.includes(value['kind'])) {
 			return false
 		}
+		const requireIdentIn =
+			value['kind'] === 'math' || value['kind'] === 'quantitative' || value['kind'] === 'logical'
 		if (
 			!isRecord(value['in']) ||
-			!Object.keys(value['in']).every(isSafeIdentifier) ||
+			!Object.keys(value['in']).every(
+				(key) =>
+					isSafeIdentifier(key) && (!requireIdentIn || CORTEX_REASON_IDENT_PATTERN.test(key)),
+			) ||
 			!Object.values(value['in']).every(isString)
 		) {
 			return false

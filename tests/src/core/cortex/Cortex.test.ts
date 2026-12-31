@@ -11,7 +11,13 @@ import { createSignal } from '@orkestrel/test'
 import { createTool, createToolManager } from '@orkestrel/tool'
 import { createWorkflowRunner } from '@orkestrel/workflow'
 import type { WorkflowDefinition } from '@orkestrel/workflow'
-import { CORTEX_STAGES, createCortex, createCortexResidency, isCortexError } from '@src/core'
+import {
+	CORTEX_REASON_CLOSURE,
+	CORTEX_STAGES,
+	createCortex,
+	createCortexResidency,
+	isCortexError,
+} from '@src/core'
 import type { CortexContractKey } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
@@ -22,9 +28,11 @@ import {
 	buildDeferredProvider,
 	buildDeterministicEmbedder,
 	buildOptionsProvider,
+	buildSequenceOptionsProvider,
 	buildTestProbe,
 	buildTestProvider,
 	buildToolEchoProvider,
+	buildToolOptionsProvider,
 	captureAsyncError,
 	captureSyncError,
 	collectTurnStream,
@@ -1376,13 +1384,22 @@ describe('Cortex', () => {
 		}
 	})
 
-	it('detaches adapter and schema on direct route even when all five adapters are loaded', async () => {
+	it('sends empty adapter and no schema on direct route when adapters are loaded without triggering residency switch', async () => {
 		const memory = createMemory()
 		const seenOpts: unknown[] = []
+		const modes: string[] = []
+		const budget = createBudget<number>({ max: 1000, consumer: (n) => n })
+		const residency = createCortexResidency({
+			budget,
+			transition: (mode) => {
+				modes.push(mode)
+			},
+		})
 		const cortex = createCortex({
 			provider: buildOptionsProvider('Direct reply.', seenOpts),
 			judge: buildChoiceJudge({ direct: 0.95, reason: 0.05 }),
 			memory,
+			residency,
 			adapters: {
 				tabular: 'tab-lora',
 				reason: 'rsn-lora',
@@ -1396,15 +1413,152 @@ describe('Cortex', () => {
 			const request = conversation.add({ role: 'user', content: 'Say hello briefly.' })
 			const res = await cortex.generate({ conversation, request, system: 'Pin.' })
 			expect(res.route?.route).toBe('direct')
-			expect(res.passes[0]?.adapter).toBeUndefined()
+			expect(res.passes[0]?.adapter).toStrictEqual([])
+			expect(modes).toStrictEqual([])
 			expect(seenOpts).toHaveLength(1)
 			const opts = seenOpts[0]
-			expect(
-				opts === undefined ||
-					(isRecord(opts) && opts.adapter === undefined && opts.schema === undefined),
-			).toBe(true)
+			expect(isRecord(opts) && opts.schema === undefined).toBe(true)
+			expect(isRecord(opts) ? opts.adapter : undefined).toStrictEqual([])
 		} finally {
 			await cortex.destroy()
+			await memory.destroy()
+		}
+	})
+
+	it('routes direct turns and tool follow-ups to options.direct, sends closure only for owned reason schema, and keeps narrate unadapted', async () => {
+		const memory = createMemory()
+		const seenRoles: string[] = []
+		const planOpts: unknown[] = []
+		const directOpts: unknown[] = []
+		const tools = createToolManager()
+		tools.add(
+			createTool({
+				name: 'echo',
+				description: 'Echoes text.',
+				parameters: {
+					type: 'object',
+					properties: { value: { type: 'string' } },
+					required: ['value'],
+					additionalProperties: false,
+				},
+				execute: async (input) => `echo:${String(input.value)}`,
+			}),
+		)
+		const toolState = { step: 0 }
+		const toolCortex = createCortex({
+			provider: buildSequenceOptionsProvider(['should-not-run'], planOpts, seenRoles, 'plan'),
+			direct: buildToolOptionsProvider(toolState, seenRoles, 'direct'),
+			judge: buildChoiceJudge({ direct: 0.95, reason: 0.05 }),
+			memory,
+			tools,
+		})
+		try {
+			const conversation = createConversation({ id: 'cx-direct-tool' })
+			const request = conversation.add({ role: 'user', content: 'Use echo.' })
+			const res = await toolCortex.generate({ conversation, request, system: 'Help.' })
+			expect(res.content).toBe('Direct tool reply')
+			expect(seenRoles).toStrictEqual(['direct:stream', 'direct:stream'])
+		} finally {
+			await toolCortex.destroy()
+		}
+
+		// Explicit options.adapter on direct turn still forwards to direct provider.
+		seenRoles.length = 0
+		directOpts.length = 0
+		planOpts.length = 0
+		const badReason = JSON.stringify({
+			kind: 'math',
+			in: { a: '10' },
+			skip: [],
+			miss: [],
+			steps: [['t1', 'abs', 'missing']],
+			out: 't1',
+		})
+		const goodReason = JSON.stringify({
+			kind: 'math',
+			in: { a: '10' },
+			skip: [],
+			miss: [],
+			steps: [['t1', 'abs', 'a']],
+			out: 't1',
+		})
+		const reasonCortex = createCortex({
+			provider: buildSequenceOptionsProvider(
+				[badReason, goodReason, 'Verified 10.'],
+				planOpts,
+				seenRoles,
+				'plan',
+			),
+			direct: buildSequenceOptionsProvider(['direct-ok'], directOpts, seenRoles, 'direct'),
+			judge: buildChoiceJudge({ direct: 0.95, reason: 0.05 }),
+			memory,
+			adapters: { reason: 'rsn-lora' },
+			narrate: 'model',
+		})
+		try {
+			const directConv = createConversation({ id: 'cx-direct-override' })
+			const directReq = directConv.add({ role: 'user', content: 'Hi.' })
+			await reasonCortex.generate(
+				{ conversation: directConv, request: directReq, system: 'Pin.' },
+				{ adapter: 'custom' },
+			)
+			expect(seenRoles).toStrictEqual(['direct:stream'])
+			expect(isRecord(directOpts[0]) ? directOpts[0].adapter : undefined).toBe('custom')
+
+			// Reason plan + retry receive closure; narrate stays on provider with adapter: [].
+			seenRoles.length = 0
+			planOpts.length = 0
+			const rConv = createConversation({ id: 'cx-reason-closure' })
+			const rReq = rConv.add({ role: 'user', content: 'Absolute value of 10.' })
+			const rRes = await reasonCortex.generate(
+				{ conversation: rConv, request: rReq, system: 'Plan.' },
+				{ contract: 'reason', adapter: 'override-plan' },
+			)
+			expect(seenRoles).toStrictEqual(['plan:stream', 'plan:generate', 'plan:generate'])
+			expect(isRecord(planOpts[0]) ? planOpts[0].closure : undefined).toBe(CORTEX_REASON_CLOSURE)
+			expect(isRecord(planOpts[1]) ? planOpts[1].closure : undefined).toBe(CORTEX_REASON_CLOSURE)
+			expect(isRecord(planOpts[2]) ? planOpts[2].adapter : undefined).toStrictEqual([])
+			expect(rRes.passes.at(-1)?.role).toBe('narrate')
+			expect(rRes.passes.at(-1)?.adapter).toStrictEqual([])
+
+			// Custom options.schema suppresses CORTEX_REASON_CLOSURE.
+			seenRoles.length = 0
+			planOpts.length = 0
+			const customConv = createConversation({ id: 'cx-reason-custom-schema' })
+			const customReq = customConv.add({ role: 'user', content: 'Absolute value of 10.' })
+			await reasonCortex.generate(
+				{ conversation: customConv, request: customReq, system: 'Plan.' },
+				{ contract: 'reason', schema: { type: 'object' } },
+			)
+			expect(isRecord(planOpts[0]) ? planOpts[0].closure : undefined).toBeUndefined()
+		} finally {
+			await reasonCortex.destroy()
+		}
+
+		// Empty adapters with no override leaves narrate options undefined.
+		seenRoles.length = 0
+		planOpts.length = 0
+		const bareCortex = createCortex({
+			provider: buildSequenceOptionsProvider(
+				[goodReason, 'Verified 10.'],
+				planOpts,
+				seenRoles,
+				'plan',
+			),
+			memory,
+			narrate: 'model',
+		})
+		try {
+			const bConv = createConversation({ id: 'cx-bare-narrate' })
+			const bReq = bConv.add({ role: 'user', content: 'Absolute value of 10.' })
+			const bRes = await bareCortex.generate(
+				{ conversation: bConv, request: bReq, system: 'Plan.' },
+				{ contract: 'reason' },
+			)
+			expect(planOpts[1]).toBeUndefined()
+			expect(bRes.passes.at(-1)?.adapter).toBeUndefined()
+		} finally {
+			await bareCortex.destroy()
 			await memory.destroy()
 		}
 	})

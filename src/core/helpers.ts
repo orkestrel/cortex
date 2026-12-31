@@ -113,6 +113,8 @@ import {
 	CORTEX_TABULAR_RATIO_PATTERN,
 	CORTEX_TABULAR_TEMPORAL_PATTERN,
 	CORTEX_THINK_TAG_PATTERN,
+	CORTEX_TURN_SCHEMA,
+	CORTEX_TURN_WHYS,
 	CORTEX_UNIT_ALIAS_PATTERNS,
 	CORTEX_UNIT_ALIASES,
 	CORTEX_VECTOR_BREAK_PATTERN,
@@ -152,6 +154,7 @@ import type {
 	CortexTabularCell,
 	CortexTabularFault,
 	CortexTabularStep,
+	CortexTargetRegistry,
 	CortexThoughtReport,
 } from './types.js'
 
@@ -3449,4 +3452,78 @@ export function inspectPayloadTaint(
 	}
 	const flagged = flaggedByPattern || fields.length > 0
 	return { flagged, tainted: fields.length > 0, matches, fields }
+}
+
+/**
+ * Returns `CORTEX_TURN_SCHEMA` by reference when `targets` is omitted, or a closed schema constraining
+ * `budget: null` target-bearing routes to the registered target enums matching `CortexDispatcher`.
+ */
+export function buildTurnSchema(targets?: CortexTargetRegistry): Readonly<Record<string, unknown>> {
+	if (targets === undefined) return CORTEX_TURN_SCHEMA
+	const targetRoutes = Object.freeze([
+		'adapter',
+		'tabular',
+		'reason',
+		'claims',
+		'tool',
+		'delegate',
+		'hold',
+	] as const)
+	const budgetObjectSchema = Object.freeze({
+		type: 'object',
+		required: Object.freeze(['total', 'used', 'need', 'unit']),
+		additionalProperties: false,
+		properties: Object.freeze({
+			total: Object.freeze({ type: 'string', maxLength: 16 }),
+			used: Object.freeze({ type: 'string', maxLength: 16 }),
+			need: Object.freeze({ type: 'string', maxLength: 16 }),
+			unit: Object.freeze({ type: 'string', maxLength: 16 }),
+		}),
+	})
+	const nullBudgetBranches = targetRoutes.flatMap((route) => {
+		const allowed = targets[route]
+		if (allowed === undefined || allowed.size === 0) return []
+		return [
+			Object.freeze({
+				type: 'object',
+				required: Object.freeze(['budget', 'route', 'target', 'why']),
+				additionalProperties: false,
+				properties: Object.freeze({
+					budget: Object.freeze({ type: 'null' }),
+					route: Object.freeze({ const: route }),
+					target: Object.freeze({ enum: Object.freeze([...allowed].toSorted()) }),
+					why: Object.freeze({ enum: CORTEX_TURN_WHYS }),
+				}),
+			}),
+		]
+	})
+	return Object.freeze({
+		anyOf: Object.freeze([
+			Object.freeze({
+				type: 'object',
+				required: Object.freeze(['budget', 'route', 'target', 'why']),
+				additionalProperties: false,
+				properties: Object.freeze({
+					budget: Object.freeze({
+						anyOf: Object.freeze([Object.freeze({ type: 'null' }), budgetObjectSchema]),
+					}),
+					route: Object.freeze({ enum: Object.freeze(['direct', 'clarify']) }),
+					target: Object.freeze({ type: 'null' }),
+					why: Object.freeze({ enum: CORTEX_TURN_WHYS }),
+				}),
+			}),
+			Object.freeze({
+				type: 'object',
+				required: Object.freeze(['budget', 'route', 'target', 'why']),
+				additionalProperties: false,
+				properties: Object.freeze({
+					budget: budgetObjectSchema,
+					route: Object.freeze({ enum: targetRoutes }),
+					target: Object.freeze({ type: 'string', minLength: 1, maxLength: 34 }),
+					why: Object.freeze({ enum: CORTEX_TURN_WHYS }),
+				}),
+			}),
+			...nullBudgetBranches,
+		]),
+	})
 }

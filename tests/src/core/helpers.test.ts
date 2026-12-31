@@ -14,18 +14,25 @@ import {
 	buildModuleDrafts,
 	buildPrefixMessages,
 	buildStepExpression,
+	buildTurnSchema,
 	canonicalizeClaimAttribute,
 	checkAdapterRank,
 	collectGroundedNumbers,
 	computePrefixDigest,
 	convertPressureValue,
+	CORTEX_DIRECT_SAMPLER,
 	CORTEX_MODULE_SCHEMA,
 	CORTEX_REASON_BRANCH_LIST,
 	CORTEX_REASON_BRANCH_SCHEMAS,
+	CORTEX_REASON_CLOSURE,
+	CORTEX_REASON_IDENT_PATTERN,
 	CORTEX_REASON_SCHEMA,
 	CORTEX_SCHEMAS,
 	CORTEX_TABULAR_ABSTAIN_REASONS,
+	CORTEX_TABULAR_RATIO_PATTERN,
 	CORTEX_TABULAR_SCHEMA,
+	CORTEX_TABULAR_TEMPORAL_PATTERN,
+	CORTEX_TURN_SCHEMA,
 	CORTEX_UNIT_ALIASES,
 	type CortexModulePayload,
 	escapeUntrustedText,
@@ -1559,5 +1566,75 @@ describe('core helpers', () => {
 		expect(() => buildStepExpression('add', 'left', undefined)).toThrow('requires a right operand')
 		expect(() => buildStepExpression('divide', 'num', '   ')).toThrow('requires a right operand')
 		expect(buildStepExpression('abs', 'x', undefined)).toBeDefined()
+	})
+
+	it('exports frozen CORTEX_DIRECT_SAMPLER, schema-aligned CORTEX_REASON_CLOSURE, buildTurnSchema, and hyphen-safe tabular regexes', () => {
+		expect(Object.isFrozen(CORTEX_DIRECT_SAMPLER)).toBe(true)
+		expect(CORTEX_DIRECT_SAMPLER).toStrictEqual({ repeat: 1.05, presence: 0 })
+
+		// CORTEX_REASON_CLOSURE limits match CORTEX_REASON_SCHEMA maxLength and charset matches pattern.
+		const mathBranch = CORTEX_REASON_CLOSURE.branches[0]
+		const quantBranch = CORTEX_REASON_CLOSURE.branches[1]
+		const logicBranch = CORTEX_REASON_CLOSURE.branches[2]
+		expect(mathBranch?.definitions[0]?.limit).toBe(24)
+		expect(mathBranch?.definitions[0]?.required).toBe(true)
+		expect(mathBranch?.definitions[0]?.refused).toStrictEqual([
+			'__proto__',
+			'constructor',
+			'prototype',
+		])
+		expect(mathBranch?.definitions[1]?.limit).toBe(26)
+		expect(mathBranch?.definitions[1]?.required).toBe(true)
+		expect(mathBranch?.references[0]?.limit).toBe(26)
+		expect(mathBranch?.references[1]?.limit).toBe(16)
+		expect(quantBranch?.definitions[0]?.required).toBeUndefined()
+		expect(quantBranch?.references[0]?.literals).toStrictEqual(['static'])
+		expect(quantBranch?.references[0]?.limit).toBe(24)
+		expect(logicBranch?.definitions[0]?.required).toBeUndefined()
+		expect(logicBranch?.references[0]?.limit).toBe(16)
+		const charset = mathBranch?.definitions[0]?.charset
+		expect(charset).toBeDefined()
+		expect(CORTEX_REASON_IDENT_PATTERN.test('Abc_09')).toBe(true)
+		expect(CORTEX_REASON_IDENT_PATTERN.test('0abc')).toBe(false)
+		expect(charset?.head.includes('0')).toBe(false)
+		expect(charset?.tail.includes('0')).toBe(true)
+		expect([...(charset?.head ?? '')].every((ch) => CORTEX_REASON_IDENT_PATTERN.test(ch))).toBe(
+			true,
+		)
+		expect(
+			[...(charset?.tail ?? '')].every((ch) => CORTEX_REASON_IDENT_PATTERN.test(`A${ch}`)),
+		).toBe(true)
+
+		// buildTurnSchema returns CORTEX_TURN_SCHEMA by reference when omitted and emits per-route enums when set.
+		expect(buildTurnSchema()).toBe(CORTEX_TURN_SCHEMA)
+		const scoped = buildTurnSchema({
+			tool: new Set(['beta', 'alpha']),
+			reason: new Set(),
+		})
+		const branches = scoped['anyOf']
+		expect(Array.isArray(branches)).toBe(true)
+		expect(branches).toHaveLength(3)
+		const toolBranch = Array.isArray(branches) ? branches[2] : undefined
+		expect(toolBranch).toMatchObject({
+			properties: {
+				budget: { type: 'null' },
+				route: { const: 'tool' },
+				target: { enum: ['alpha', 'beta'] },
+			},
+		})
+
+		// D2.4 regexes admit exact separator variants and reject glued, em-dash, spaced-hyphen, and percentage variants.
+		for (const ok of ['percent-change', 'percent_change', 'percent change', 'percent  change']) {
+			expect(CORTEX_TABULAR_RATIO_PATTERN.test(ok)).toBe(true)
+			expect(CORTEX_TABULAR_TEMPORAL_PATTERN.test(ok)).toBe(true)
+		}
+		for (const bad of [
+			'percentchange',
+			'percent—change',
+			'percent - change',
+			'percentage change',
+		]) {
+			expect(CORTEX_TABULAR_RATIO_PATTERN.test(bad)).toBe(false)
+		}
 	})
 })

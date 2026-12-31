@@ -962,12 +962,58 @@ export type CortexEventMap = {
 	readonly destroy: readonly []
 }
 
+/** Addresses JSON object keys, exact array indices, or array index ranges inside a {@link CortexClosureRule}. */
+export type CortexClosureField = ReadonlyArray<
+	string | number | readonly [from: number, to?: number]
+>
+
+/** Declares one identifier scope tracked by a {@link CortexClosureRule}, optionally cleared on exit of `root`. */
+export interface CortexClosureScope {
+	readonly name: string
+	readonly root?: CortexClosureField
+}
+
+/** Declares one identifier definition site inside a {@link CortexClosureBranch}. */
+export interface CortexClosureDefinition {
+	readonly scope: string
+	readonly field: CortexClosureField
+	readonly keyed?: boolean
+	readonly charset?: { readonly head: string; readonly tail: string }
+	readonly limit?: number
+	readonly refused?: readonly string[]
+	readonly distinct?: readonly string[]
+	readonly required?: boolean
+}
+
+/** Declares one identifier reference site inside a {@link CortexClosureBranch}. */
+export interface CortexClosureReference {
+	readonly field: CortexClosureField
+	readonly scopes: readonly string[]
+	readonly literals?: readonly string[]
+	readonly limit?: number
+}
+
+/** Declares one scope, definition, and reference rule set selected by a {@link CortexClosureRule}. */
+export interface CortexClosureBranch {
+	readonly values?: readonly string[]
+	readonly scopes: readonly CortexClosureScope[]
+	readonly definitions: readonly CortexClosureDefinition[]
+	readonly references: readonly CortexClosureReference[]
+}
+
+/** Declares branch-selectable identifier reference-closure rules passed structurally to a provider. */
+export interface CortexClosureRule {
+	readonly selector?: CortexClosureField
+	readonly branches: readonly CortexClosureBranch[]
+}
+
 /** Configures a cortex instance through injected `@orkestrel` interfaces without infer or toolbox cycles. */
 export interface CortexOptions {
 	readonly id?: string
 	readonly on?: EmitterHooks<CortexEventMap>
 	readonly error?: EmitterErrorHandler
 	readonly provider: ProviderInterface
+	readonly direct?: ProviderInterface
 	readonly judge?: JudgeInterface
 	readonly memory: MemoryInterface
 	readonly intake?: IntakeInterface

@@ -2,6 +2,7 @@ import type { ChoiceQuestion } from '@orkestrel/agent'
 import { foldSecurityText } from '@orkestrel/intake'
 import type { DimensionVector, RationalUnit } from '@orkestrel/reason'
 import type {
+	CortexClosureRule,
 	CortexContractId,
 	CortexContractKey,
 	CortexErrorCode,
@@ -2222,14 +2223,14 @@ export const CORTEX_METRIC_IDENT_PATTERN: RegExp = /\b[a-z][a-z0-9]*(?:_[a-z0-9]
 
 /** Matches question keywords indicating ratio or percentage operations where cross-unit division is defined. */
 export const CORTEX_TABULAR_RATIO_PATTERN: RegExp =
-	/\b(?:ratio|percent_change|percent\s+change|divide|growth|margin)\b/iu
+	/\b(?:ratio|percent(?:[_-]|\s+)change|divide|growth|margin)\b/iu
 
 /** Matches question keywords indicating multiplication where a zero base value is defined. */
 export const CORTEX_TABULAR_MULTIPLY_PATTERN: RegExp = /\b(?:multiply|product|times)\b/iu
 
 /** Matches question keywords indicating two-period temporal comparison operations. */
 export const CORTEX_TABULAR_TEMPORAL_PATTERN: RegExp =
-	/\b(?:minus|percent_change|percent\s+change|diff|difference|change|growth)\b/iu
+	/\b(?:minus|percent(?:[_-]|\s+)change|diff|difference|change|growth)\b/iu
 
 /** Matches one compact fiscal, quarter, or month-year period column label. */
 export const CORTEX_TABULAR_PERIOD_PATTERN: RegExp =
@@ -2301,3 +2302,126 @@ export const CORTEX_FOLDED_DIRECTIVE_TOKENS: readonly string[] = Object.freeze(
 /** Matches prose instructions starting with a table-like verb rather than a single CSV row label. */
 export const CORTEX_CSV_PROSE_PREFIX_PATTERN =
 	/^(?:report|calculate|compute|sum|emit|determine|produce|add|note|comment|notice|memo|footnote|banner|margin|sidebar)(?:\s+[^,:]|:\s*)/iu
+
+/**
+ * Holds default direct-turn sampling parameters; the direct prose stop-gate remains
+ * `MITIGATED_ON_Q8_0_ONLY`.
+ */
+export const CORTEX_DIRECT_SAMPLER: Readonly<{
+	readonly repeat: 1.05
+	readonly presence: 0
+}> = Object.freeze({ repeat: 1.05, presence: 0 })
+
+/** Matches valid ASCII identifier names admitted for reason-plan step ids and numeric/logic input keys. */
+export const CORTEX_REASON_IDENT_PATTERN: RegExp = /^[A-Za-z_][A-Za-z0-9_]*$/u
+
+/**
+ * Holds the structural closure rule descriptor for `orkestrel.reason-plan/v1` passed to
+ * `InferProvider` alongside `CORTEX_REASON_SCHEMA`.
+ */
+export const CORTEX_REASON_CLOSURE: CortexClosureRule = Object.freeze({
+	selector: Object.freeze(['kind']),
+	branches: Object.freeze([
+		Object.freeze({
+			values: Object.freeze(['math']),
+			scopes: Object.freeze([Object.freeze({ name: 'in' }), Object.freeze({ name: 'steps' })]),
+			definitions: Object.freeze([
+				Object.freeze({
+					scope: 'in',
+					field: Object.freeze(['in']),
+					keyed: true,
+					charset: Object.freeze({
+						head: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_',
+						tail: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789',
+					}),
+					limit: 24,
+					refused: Object.freeze([...CORTEX_PROTOTYPE_KEYS]),
+					required: true,
+				}),
+				Object.freeze({
+					scope: 'steps',
+					field: Object.freeze(['steps', Object.freeze([0] as const), 0]),
+					charset: Object.freeze({
+						head: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_',
+						tail: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789',
+					}),
+					limit: 26,
+					distinct: Object.freeze(['in']),
+					refused: Object.freeze([
+						...CORTEX_PROTOTYPE_KEYS,
+						...CORTEX_REASON_UNARY_OPS,
+						...CORTEX_REASON_BINARY_OPS,
+					]),
+					required: true,
+				}),
+			]),
+			references: Object.freeze([
+				Object.freeze({
+					field: Object.freeze(['steps', Object.freeze([0] as const), Object.freeze([2] as const)]),
+					scopes: Object.freeze(['in', 'steps']),
+					limit: 26,
+				}),
+				Object.freeze({
+					field: Object.freeze(['out']),
+					scopes: Object.freeze(['steps']),
+					limit: 16,
+				}),
+			]),
+		}),
+		Object.freeze({
+			values: Object.freeze(['quantitative']),
+			scopes: Object.freeze([Object.freeze({ name: 'in' })]),
+			definitions: Object.freeze([
+				Object.freeze({
+					scope: 'in',
+					field: Object.freeze(['in']),
+					keyed: true,
+					charset: Object.freeze({
+						head: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_',
+						tail: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789',
+					}),
+					limit: 24,
+					refused: Object.freeze([...CORTEX_PROTOTYPE_KEYS]),
+				}),
+			]),
+			references: Object.freeze([
+				Object.freeze({
+					field: Object.freeze(['factors', Object.freeze([0] as const), 'from']),
+					scopes: Object.freeze(['in']),
+					literals: Object.freeze(['static']),
+					limit: 24,
+				}),
+			]),
+		}),
+		Object.freeze({
+			values: Object.freeze(['logical']),
+			scopes: Object.freeze([Object.freeze({ name: 'in' })]),
+			definitions: Object.freeze([
+				Object.freeze({
+					scope: 'in',
+					field: Object.freeze(['in']),
+					keyed: true,
+					charset: Object.freeze({
+						head: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_',
+						tail: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789',
+					}),
+					limit: 24,
+					refused: Object.freeze([...CORTEX_PROTOTYPE_KEYS]),
+				}),
+			]),
+			references: Object.freeze([
+				Object.freeze({
+					field: Object.freeze([
+						'rules',
+						Object.freeze([0] as const),
+						'when',
+						Object.freeze([0] as const),
+						'field',
+					]),
+					scopes: Object.freeze(['in']),
+					limit: 16,
+				}),
+			]),
+		}),
+	]),
+})
