@@ -37,6 +37,7 @@ const optimizeDeps = {
 		'@orkestrel/program',
 		'@orkestrel/reason',
 		'@orkestrel/tool',
+		'@orkestrel/vector',
 		'@orkestrel/workflow',
 		'@orkestrel/database/browser',
 		'@orkestrel/probe/browser',
