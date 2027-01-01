@@ -1,6 +1,6 @@
 {
 	"name": "@orkestrel/cortex",
-	"version": "0.0.1",
+	"version": "0.0.2",
 	"description": "The @orkestrel/cortex package.",
 	"keywords": [],
 	"homepage": "https://github.com/orkestrel/cortex#readme",
@@ -81,7 +81,7 @@
 		"@orkestrel/database": "^0.0.43",
 		"@orkestrel/emitter": "^0.0.26",
 		"@orkestrel/intake": "^0.0.8",
-		"@orkestrel/interpret": "^0.0.61",
+		"@orkestrel/interpret": "^0.0.62",
 		"@orkestrel/memory": "^0.0.11",
 		"@orkestrel/probe": "^0.0.43",
 		"@orkestrel/program": "^0.0.37",
