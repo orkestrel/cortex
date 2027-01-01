@@ -12,6 +12,8 @@ import { createTool, createToolManager } from '@orkestrel/tool'
 import { createWorkflowRunner } from '@orkestrel/workflow'
 import type { WorkflowDefinition } from '@orkestrel/workflow'
 import {
+	CORTEX_DIRECT_SAMPLER,
+	CORTEX_NEUTRAL_SAMPLER,
 	CORTEX_REASON_CLOSURE,
 	CORTEX_STAGES,
 	createCortex,
@@ -1445,9 +1447,10 @@ describe('Cortex', () => {
 			}),
 		)
 		const toolState = { step: 0 }
+		const toolOpts: unknown[] = []
 		const toolCortex = createCortex({
 			provider: buildSequenceOptionsProvider(['should-not-run'], planOpts, seenRoles, 'plan'),
-			direct: buildToolOptionsProvider(toolState, seenRoles, 'direct'),
+			direct: buildToolOptionsProvider(toolState, seenRoles, 'direct', toolOpts),
 			judge: buildChoiceJudge({ direct: 0.95, reason: 0.05 }),
 			memory,
 			tools,
@@ -1458,6 +1461,10 @@ describe('Cortex', () => {
 			const res = await toolCortex.generate({ conversation, request, system: 'Help.' })
 			expect(res.content).toBe('Direct tool reply')
 			expect(seenRoles).toStrictEqual(['direct:stream', 'direct:stream'])
+			expect(isRecord(toolOpts[0]) ? toolOpts[0].sampler : undefined).toBeUndefined()
+			expect(isRecord(toolOpts[1]) ? toolOpts[1].sampler : undefined).toStrictEqual(
+				CORTEX_NEUTRAL_SAMPLER,
+			)
 		} finally {
 			await toolCortex.destroy()
 		}
@@ -1504,8 +1511,35 @@ describe('Cortex', () => {
 			)
 			expect(seenRoles).toStrictEqual(['direct:stream'])
 			expect(isRecord(directOpts[0]) ? directOpts[0].adapter : undefined).toBe('custom')
+			expect(isRecord(directOpts[0]) ? directOpts[0].sampler : undefined).toBeUndefined()
 
-			// Reason plan + retry receive closure; narrate stays on provider with adapter: [].
+			// Custom options.schema on direct turn bypasses direct provider and forwards neutral sampler.
+			seenRoles.length = 0
+			directOpts.length = 0
+			planOpts.length = 0
+			const schemaCortex = createCortex({
+				provider: buildSequenceOptionsProvider(['{"ok":true}'], planOpts, seenRoles, 'plan'),
+				direct: buildSequenceOptionsProvider(['should-not-run'], directOpts, seenRoles, 'direct'),
+				judge: buildChoiceJudge({ direct: 0.95, reason: 0.05 }),
+				memory,
+			})
+			try {
+				const schemaDirectConv = createConversation({ id: 'cx-direct-schema-bypass' })
+				const schemaDirectReq = schemaDirectConv.add({ role: 'user', content: 'Hi.' })
+				await schemaCortex.generate(
+					{ conversation: schemaDirectConv, request: schemaDirectReq, system: 'Pin.' },
+					{ schema: { type: 'object' } },
+				)
+				expect(seenRoles).toStrictEqual(['plan:stream'])
+				expect(directOpts).toHaveLength(0)
+				expect(isRecord(planOpts[0]) ? planOpts[0].sampler : undefined).toStrictEqual(
+					CORTEX_NEUTRAL_SAMPLER,
+				)
+			} finally {
+				await schemaCortex.destroy()
+			}
+
+			// Reason plan + retry receive closure and neutral sampler; narrate stays on provider with adapter: [] and neutral sampler.
 			seenRoles.length = 0
 			planOpts.length = 0
 			const rConv = createConversation({ id: 'cx-reason-closure' })
@@ -1516,8 +1550,17 @@ describe('Cortex', () => {
 			)
 			expect(seenRoles).toStrictEqual(['plan:stream', 'plan:generate', 'plan:generate'])
 			expect(isRecord(planOpts[0]) ? planOpts[0].closure : undefined).toBe(CORTEX_REASON_CLOSURE)
+			expect(isRecord(planOpts[0]) ? planOpts[0].sampler : undefined).toStrictEqual(
+				CORTEX_NEUTRAL_SAMPLER,
+			)
 			expect(isRecord(planOpts[1]) ? planOpts[1].closure : undefined).toBe(CORTEX_REASON_CLOSURE)
+			expect(isRecord(planOpts[1]) ? planOpts[1].sampler : undefined).toStrictEqual(
+				CORTEX_NEUTRAL_SAMPLER,
+			)
 			expect(isRecord(planOpts[2]) ? planOpts[2].adapter : undefined).toStrictEqual([])
+			expect(isRecord(planOpts[2]) ? planOpts[2].sampler : undefined).toStrictEqual(
+				CORTEX_NEUTRAL_SAMPLER,
+			)
 			expect(rRes.passes.at(-1)?.role).toBe('narrate')
 			expect(rRes.passes.at(-1)?.adapter).toStrictEqual([])
 
@@ -1535,7 +1578,7 @@ describe('Cortex', () => {
 			await reasonCortex.destroy()
 		}
 
-		// Empty adapters with no override leaves narrate options undefined.
+		// Empty adapters with no override still forwards neutral sampler on narrate; direct without #direct forwards CORTEX_DIRECT_SAMPLER.
 		seenRoles.length = 0
 		planOpts.length = 0
 		const bareCortex = createCortex({
@@ -1545,6 +1588,7 @@ describe('Cortex', () => {
 				seenRoles,
 				'plan',
 			),
+			judge: buildChoiceJudge({ direct: 0.95, reason: 0.05 }),
 			memory,
 			narrate: 'model',
 		})
@@ -1555,10 +1599,66 @@ describe('Cortex', () => {
 				{ conversation: bConv, request: bReq, system: 'Plan.' },
 				{ contract: 'reason' },
 			)
-			expect(planOpts[1]).toBeUndefined()
+			expect(planOpts[1]).toStrictEqual({ sampler: CORTEX_NEUTRAL_SAMPLER })
 			expect(bRes.passes.at(-1)?.adapter).toBeUndefined()
+
+			seenRoles.length = 0
+			planOpts.length = 0
+			const dConv = createConversation({ id: 'cx-bare-direct' })
+			const dReq = dConv.add({ role: 'user', content: 'Hello.' })
+			await bareCortex.generate({ conversation: dConv, request: dReq, system: 'Chat.' })
+			expect(isRecord(planOpts[0]) ? planOpts[0].sampler : undefined).toStrictEqual(
+				CORTEX_DIRECT_SAMPLER,
+			)
 		} finally {
 			await bareCortex.destroy()
+		}
+
+		// Settled account with >8 distinct numeric leaves fails closed to rendered.account with 0 model narrate calls.
+		seenRoles.length = 0
+		planOpts.length = 0
+		const nineLeafPlan = JSON.stringify({
+			kind: 'quantitative',
+			in: { a: '11', b: '13', c: '17', d: '19', e: '23', f: '29' },
+			skip: [],
+			miss: [],
+			agg: 'sum',
+			factors: [
+				{ id: 'f1', from: 'a', weight: 2 },
+				{ id: 'f2', from: 'b', weight: 3 },
+				{ id: 'f3', from: 'c', weight: 5 },
+				{ id: 'f4', from: 'd', weight: 7 },
+				{ id: 'f5', from: 'e', weight: 11 },
+				{ id: 'f6', from: 'f', weight: 13 },
+			],
+			out: 'total',
+		})
+		const nineCortex = createCortex({
+			provider: buildSequenceOptionsProvider(
+				[nineLeafPlan, 'should-never-narrate'],
+				planOpts,
+				seenRoles,
+				'plan',
+			),
+			memory,
+			narrate: 'model',
+		})
+		try {
+			const nConv = createConversation({ id: 'cx-nine-leaf' })
+			const nReq = nConv.add({
+				role: 'user',
+				content: 'Combine 11, 13, 17, 19, 23, and 29.',
+			})
+			const nRes = await nineCortex.generate(
+				{ conversation: nConv, request: nReq, system: 'Plan.' },
+				{ contract: 'reason' },
+			)
+			expect(nRes.dispatch).toMatchObject({ contract: 'reason', passed: true, value: 909 })
+			expect(seenRoles).toStrictEqual(['plan:stream'])
+			expect(nRes.passes.some((pass) => pass.role === 'narrate')).toBe(false)
+			expect(nRes.content).toContain('909')
+		} finally {
+			await nineCortex.destroy()
 			await memory.destroy()
 		}
 	})

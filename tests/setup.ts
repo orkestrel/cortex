@@ -124,6 +124,7 @@ export function buildToolOptionsProvider(
 	state: { step: number },
 	seenRoles: string[],
 	role: string,
+	seenOptions?: unknown[],
 ): ProviderInterface {
 	return {
 		id: `tool-${role}`,
@@ -133,8 +134,14 @@ export function buildToolOptionsProvider(
 			seenRoles.push(`${role}:generate`)
 			return { content: 'unused' }
 		},
-		stream: async function* (): AsyncGenerator<ProviderDelta, ProviderResult> {
+		stream: async function* (
+			_messages,
+			_signal,
+			_tools,
+			options,
+		): AsyncGenerator<ProviderDelta, ProviderResult> {
 			seenRoles.push(`${role}:stream`)
+			if (seenOptions !== undefined) seenOptions.push(options)
 			if (state.step === 0) {
 				state.step += 1
 				return {

@@ -58,11 +58,13 @@ import {
 	CORTEX_DEFAULT_CAPACITY,
 	CORTEX_DEFAULT_ROUTE_FLOOR,
 	CORTEX_DEFAULT_TURNS,
+	CORTEX_DIRECT_SAMPLER,
 	CORTEX_ESCALATION_FLOOR,
 	CORTEX_FIX_LIMIT,
 	CORTEX_HISTORY_BLOCK,
 	CORTEX_HOLD_CUE_PATTERN,
 	CORTEX_INJECTION_PATTERNS,
+	CORTEX_NEUTRAL_SAMPLER,
 	CORTEX_NUMERIC_POLICY_PATTERN,
 	CORTEX_PREFIX_LIMIT,
 	CORTEX_REASON_BRANCH_SCHEMAS,
@@ -76,6 +78,7 @@ import { CortexError, isCortexError, refuseCortexOption } from '../errors.js'
 import { createCortexIntake } from '../factories.js'
 import {
 	buildPrefixMessages,
+	collectAccountNumbers,
 	computePrefixDigest,
 	evaluateClaimGround,
 	executeReasonPlan,
@@ -639,7 +642,9 @@ export class Cortex implements CortexInterface {
 			} else {
 				const passRole: CortexPassRole = activeContract !== undefined ? 'plan' : 'direct'
 				const turnProvider =
-					passRole === 'direct' && this.#direct !== undefined ? this.#direct : this.#provider
+					passRole === 'direct' && activeSchema === undefined && this.#direct !== undefined
+						? this.#direct
+						: this.#provider
 				const activeClosure: CortexClosureRule | undefined =
 					activeContract === 'reason' && options?.schema === undefined
 						? CORTEX_REASON_CLOSURE
@@ -657,11 +662,18 @@ export class Cortex implements CortexInterface {
 						allowance !== undefined
 							? createTokenMeter({ budget: allowance, estimator: estimateTokens })
 							: undefined
+					const activeSampler =
+						activeSchema !== undefined || activeClosure !== undefined || step > 0
+							? CORTEX_NEUTRAL_SAMPLER
+							: this.#direct === undefined
+								? CORTEX_DIRECT_SAMPLER
+								: undefined
 					const genOptions = pickDefined({
 						think: options?.think,
 						adapter: activeAdapter,
 						schema: activeSchema,
 						closure: activeClosure,
+						sampler: activeSampler,
 					})
 					const generator = turnProvider.stream(
 						current,
@@ -1818,6 +1830,7 @@ export class Cortex implements CortexInterface {
 			adapter: parts.adapter,
 			schema,
 			closure: parts.closure,
+			sampler: CORTEX_NEUTRAL_SAMPLER,
 		})
 		const repaired = await this.#provider.generate(
 			[
@@ -1975,10 +1988,8 @@ export class Cortex implements CortexInterface {
 			parts.settled.result,
 		)
 		const expected =
-			parts.dispatch.passed && !parts.dispatch.refused && typeof parts.dispatch.value === 'number'
-				? [String(parts.dispatch.value)]
-				: []
-		if (parts.mode === 'deterministic' || parts.signal.aborted) {
+			parts.dispatch.passed && !parts.dispatch.refused ? collectAccountNumbers(account) : []
+		if (parts.mode === 'deterministic' || parts.signal.aborted || expected.length > 8) {
 			const readback = scanReadbackText(
 				this.#narrator,
 				parts.settled.definition,
@@ -1993,7 +2004,10 @@ export class Cortex implements CortexInterface {
 		const narrateStart = performance.now()
 		const unadapted = Object.keys(this.#adapters).length > 0 || parts.hasAdapterOverride
 		const emptyAdapter: readonly string[] = []
-		const narrateOptions = unadapted ? { adapter: emptyAdapter } : undefined
+		const narrateOptions = pickDefined({
+			adapter: unadapted ? emptyAdapter : undefined,
+			sampler: CORTEX_NEUTRAL_SAMPLER,
+		})
 		const narrated = await this.#provider.generate(
 			[
 				...parts.messages,

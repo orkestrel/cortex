@@ -17,7 +17,12 @@ import {
 	renderProse,
 	scanAccountNarration,
 } from '@orkestrel/interpret'
-import type { AccountDefinition, NarratorInterface } from '@orkestrel/interpret'
+import type {
+	Account,
+	AccountDefinition,
+	AccountLine,
+	NarratorInterface,
+} from '@orkestrel/interpret'
 import { renderMemoryClaim, renderMemoryEdge } from '@orkestrel/memory'
 import type {
 	MemoryClaim,
@@ -2222,8 +2227,15 @@ export function collectGroundedNumbers(
 	for (const value of Object.values(subject)) {
 		if (isFiniteNumber(value)) set.add(String(value))
 	}
-	if (result.reasoning === 'quantitative' && isFiniteNumber(result.value)) {
-		set.add(String(result.value))
+	if (result.reasoning === 'quantitative') {
+		if (isFiniteNumber(result.value)) set.add(String(result.value))
+		for (const group of result.groups) {
+			if (isFiniteNumber(group.value)) set.add(String(group.value))
+			for (const factor of group.factors) {
+				if (isFiniteNumber(factor.value)) set.add(String(factor.value))
+				if (isFiniteNumber(factor.raw)) set.add(String(factor.raw))
+			}
+		}
 	}
 	if (result.reasoning === 'symbolic') {
 		for (const value of Object.values(result.solutions)) {
@@ -2233,19 +2245,32 @@ export function collectGroundedNumbers(
 			if (isFiniteNumber(value)) set.add(String(value))
 		}
 	}
-	if (isRecord(result)) {
-		const trace: unknown = Reflect.get(result, 'trace')
-		if (Array.isArray(trace)) {
-			for (const entry of trace) {
-				const text = isString(entry) ? entry : JSON.stringify(entry)
-				for (const match of extractNumberMatches(text)) set.add(match.norm)
-			}
-		}
-	}
 	return set
 }
 
-/** Checks rendered or model-authored reply text against a reason definition and result. */
+/** Collects distinct normalized numbers from decisive lines of a structured {@link Account} in pre-order. */
+export function collectAccountNumbers(account: Account): readonly string[] {
+	const seen = new Set<string>()
+	const out: string[] = []
+	const stack: AccountLine[] = [...account.lines].reverse()
+	while (stack.length > 0) {
+		const line = stack.pop()
+		if (line === undefined || !line.decisive) continue
+		for (const match of extractNumberMatches(line.text)) {
+			if (!seen.has(match.norm)) {
+				seen.add(match.norm)
+				out.push(match.norm)
+			}
+		}
+		for (let idx = line.lines.length - 1; idx >= 0; idx -= 1) {
+			const child = line.lines[idx]
+			if (child !== undefined && child.decisive) stack.push(child)
+		}
+	}
+	return out
+}
+
+/** Checks rendered or model-authored reply text against a reason definition and result with ordinals checked and ordered expected values. */
 export function scanReadbackText(
 	narrator: NarratorInterface,
 	definition: AccountDefinition,
@@ -2259,8 +2284,8 @@ export function scanReadbackText(
 	const scanned = scanAccountNarration(text, definition, result, { subject, strict: true })
 	if (!verified.passed) errors.push('narrator verification failed')
 	if (!scanned.passed) errors.push('account narration scan failed')
+	// Extract every numeric token (including list ordinals; exemptOrdinals = false on read-back).
 	const numbers = extractNumberMatches(text).map((entry) => entry.norm)
-	const numberSet = new Set(numbers)
 	const absent: string[] = []
 	const ungrounded: string[] = []
 	if (!result.success) {
@@ -2277,11 +2302,15 @@ export function scanReadbackText(
 			errors,
 		}
 	}
+	const order = { cursor: 0 }
 	for (const entry of expected) {
 		const norm = normalizeNumberToken(entry)
-		if (!numberSet.has(norm)) {
+		const matchIndex = numbers.indexOf(norm, order.cursor)
+		if (matchIndex === -1) {
 			absent.push(norm)
-			errors.push(`expected number ${norm} absent from reply`)
+			errors.push(`expected number ${norm} absent or out of order in reply`)
+		} else {
+			order.cursor = matchIndex + 1
 		}
 	}
 	const grounded = collectGroundedNumbers(subject, result, [])

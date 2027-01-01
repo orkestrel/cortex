@@ -1,13 +1,16 @@
 import { createConversation } from '@orkestrel/agent'
-import { createNarrator } from '@orkestrel/interpret'
+import { createNarrator, QUANTITY_UNITS, renderAccount, renderProse } from '@orkestrel/interpret'
 import { createMemory } from '@orkestrel/memory'
 import { createProgramManager } from '@orkestrel/program'
 import {
 	createDeductiveReasoner,
+	createFactorGroup,
 	createLogicalDefinition,
 	createLogicalReasoner,
+	createQuantitativeDefinition,
 	createQuantitativeReasoner,
 	createReason,
+	createStaticFactor,
 	createSymbolicReasoner,
 } from '@orkestrel/reason'
 import {
@@ -17,11 +20,14 @@ import {
 	buildTurnSchema,
 	canonicalizeClaimAttribute,
 	checkAdapterRank,
+	collectAccountNumbers,
 	collectGroundedNumbers,
 	computePrefixDigest,
 	convertPressureValue,
 	CORTEX_DIRECT_SAMPLER,
 	CORTEX_MODULE_SCHEMA,
+	CORTEX_NEUTRAL_SAMPLER,
+	CORTEX_PRESSURE_UNITS,
 	CORTEX_REASON_BRANCH_LIST,
 	CORTEX_REASON_BRANCH_SCHEMAS,
 	CORTEX_REASON_CLOSURE,
@@ -52,8 +58,10 @@ import {
 	projectTabularOperand,
 	renderModuleJavaScript,
 	renderModuleTypeScript,
+	renderReasonAccount,
 	resolvePhysicalDimension,
 	scanOperandCensus,
+	scanReadbackText,
 	scanThoughtChannel,
 	settleClaimRevision,
 	sortRecollectionEntries,
@@ -1568,9 +1576,30 @@ describe('core helpers', () => {
 		expect(buildStepExpression('abs', 'x', undefined)).toBeDefined()
 	})
 
-	it('exports frozen CORTEX_DIRECT_SAMPLER, schema-aligned CORTEX_REASON_CLOSURE, buildTurnSchema, and hyphen-safe tabular regexes', () => {
+	it('exports frozen CORTEX_DIRECT_SAMPLER, CORTEX_NEUTRAL_SAMPLER, schema-aligned CORTEX_REASON_CLOSURE, buildTurnSchema, and hyphen-safe tabular regexes', () => {
 		expect(Object.isFrozen(CORTEX_DIRECT_SAMPLER)).toBe(true)
 		expect(CORTEX_DIRECT_SAMPLER).toStrictEqual({ repeat: 1.05, presence: 0 })
+		expect(Object.isFrozen(CORTEX_NEUTRAL_SAMPLER)).toBe(true)
+		expect(CORTEX_NEUTRAL_SAMPLER).toStrictEqual({ repeat: 1, presence: 0, frequency: 0 })
+
+		// Gate 4: CORTEX_PRESSURE_UNITS matches @orkestrel/interpret catalog keys and exact rationals.
+		const parityPairs: ReadonlyArray<readonly [cortexKey: string, interpretKey: string]> = [
+			['Pa', 'pascal'],
+			['kPa', 'kilopascal'],
+			['bar', 'bar'],
+			['psi', 'psi'],
+		]
+		expect(Object.keys(CORTEX_PRESSURE_UNITS).sort()).toStrictEqual(
+			parityPairs.map(([key]) => key).sort(),
+		)
+		for (const [cortexKey, interpretKey] of parityPairs) {
+			const cUnit = CORTEX_PRESSURE_UNITS[cortexKey]
+			const iUnit = QUANTITY_UNITS[interpretKey]
+			expect(cUnit).toBeDefined()
+			expect(iUnit).toBeDefined()
+			expect(cUnit?.numerator).toBe(iUnit?.numerator)
+			expect(cUnit?.denominator).toBe(iUnit?.denominator)
+		}
 
 		// CORTEX_REASON_CLOSURE limits match CORTEX_REASON_SCHEMA maxLength and charset matches pattern.
 		const mathBranch = CORTEX_REASON_CLOSURE.branches[0]
@@ -1635,6 +1664,114 @@ describe('core helpers', () => {
 			'percentage change',
 		]) {
 			expect(CORTEX_TABULAR_RATIO_PATTERN.test(bad)).toBe(false)
+		}
+	})
+
+	it('preserves renderAccount/renderProse 20/20, catches 60/60 mutations + swaps + ordinals, and passes 360/360 clean abstentions', () => {
+		const narrator = createNarrator()
+		const reasoner = createQuantitativeReasoner()
+		const cases = Array.from({ length: 20 }, (_, idx) => {
+			const a = 10 + idx * 3
+			const b = 5 + idx * 2
+			const total = a + b
+			const definition = createQuantitativeDefinition(`q-${String(idx)}`, 'Risk', [
+				createFactorGroup('drivers', 'sum', [
+					createStaticFactor('floor', a),
+					createStaticFactor('bump', b),
+				]),
+			])
+			const result = reasoner.reason({}, definition)
+			return { a, b, total, definition, result }
+		})
+
+		// 20/20 byte-equal renderAccount and renderProse plus valid ordered read-back.
+		for (const { a, b, total, definition, result } of cases) {
+			const account = narrator.narrate(definition, result)
+			const rendered = renderReasonAccount(narrator, definition, result)
+			expect(rendered.account).toBe(renderAccount(account))
+			expect(rendered.prose).toBe(renderProse(account, narrator))
+			const expected = collectAccountNumbers(account)
+			expect(expected).toStrictEqual([String(total), String(a), String(b)])
+			const clean = scanReadbackText(narrator, definition, result, {}, rendered.account, expected)
+			expect(clean.passed).toBe(true)
+			expect(Object.keys(clean)).toStrictEqual([
+				'passed',
+				'readback',
+				'absent',
+				'ungrounded',
+				'violation',
+				'errors',
+			])
+
+			// 3 mutations per case (60/60): wrong value, fabricated leading ordinal, swapped grounded values.
+			const wrongValue = scanReadbackText(
+				narrator,
+				definition,
+				result,
+				{},
+				rendered.account.replace(`Total: ${String(total)}`, `Total: ${String(total + 1)}`),
+				expected,
+			)
+			expect(wrongValue.passed).toBe(false)
+
+			const ordinalLeak = scanReadbackText(
+				narrator,
+				definition,
+				result,
+				{},
+				`1. Risk: ${String(total)}\n2. Total: ${String(total)}`,
+				expected,
+			)
+			expect(ordinalLeak.passed).toBe(false)
+			expect(ordinalLeak.ungrounded).toContain('1')
+			expect(ordinalLeak.ungrounded).toContain('2')
+
+			const swapped = scanReadbackText(
+				narrator,
+				definition,
+				result,
+				{},
+				`Risk: ${String(total)}. bump: ${String(b)} and floor: ${String(a)}.`,
+				expected,
+			)
+			expect(swapped.passed).toBe(false)
+			expect(swapped.absent.length).toBeGreaterThan(0)
+		}
+
+		// Explicit n05@repeat100 and n15@rep105 fabricated list-ordinal controls (exemptOrdinals = false).
+		const sample = cases[0]
+		if (sample === undefined) throw new Error('Expected sample quantitative case')
+		const n05 = scanReadbackText(
+			narrator,
+			sample.definition,
+			sample.result,
+			{},
+			'1. Risk: 15\n2. Total: 15',
+			['15', '10', '5'],
+		)
+		expect(n05.passed).toBe(false)
+		expect(n05.ungrounded).toContain('1')
+		const n15 = scanReadbackText(
+			narrator,
+			sample.definition,
+			sample.result,
+			{},
+			'1. floor: 10\n2. bump: 5\n3. Risk: 15',
+			['15', '10', '5'],
+		)
+		expect(n15.passed).toBe(false)
+		expect(n15.ungrounded).toContain('3')
+
+		// 0/360 clean-abstention rejects across failure accounts.
+		for (let idx = 0; idx < 180; idx += 1) {
+			const def = createLogicalDefinition(`fail-${String(idx)}`, `Check ${String(idx)}`, [])
+			const res = createLogicalReasoner().reason({}, def)
+			const rendered = renderReasonAccount(narrator, def, res)
+			for (const text of [rendered.account, rendered.prose]) {
+				const report = scanReadbackText(narrator, def, res, {}, text, [])
+				expect(report.passed).toBe(true)
+				expect(report.violation).toBe(false)
+			}
 		}
 	})
 })

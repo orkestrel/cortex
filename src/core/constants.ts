@@ -2304,13 +2304,24 @@ export const CORTEX_CSV_PROSE_PREFIX_PATTERN =
 	/^(?:report|calculate|compute|sum|emit|determine|produce|add|note|comment|notice|memo|footnote|banner|margin|sidebar)(?:\s+[^,:]|:\s*)/iu
 
 /**
- * Holds default direct-turn sampling parameters; the direct prose stop-gate remains
- * `MITIGATED_ON_Q8_0_ONLY`.
+ * Holds the penalties Cortex forwards on an unconstrained direct prose turn when no
+ * `CortexOptions.direct` provider is supplied (an `InferProvider` override; non-infer
+ * providers must construct `CortexOptions.provider` penalty-free). A turn with a schema,
+ * closure, tool continuation, or model read-back forwards neutral penalties. The penalty
+ * shortens runaway prose and grounds nothing: on the 660-row C1 run at repeat 1.05, 643
+ * rows stop cleanly and the output guards still refuse 157 of them.
  */
 export const CORTEX_DIRECT_SAMPLER: Readonly<{
 	readonly repeat: 1.05
 	readonly presence: 0
 }> = Object.freeze({ repeat: 1.05, presence: 0 })
+
+/** Holds neutral sampling penalties forwarded on schema, closure, tool-continuation, and model read-back passes. */
+export const CORTEX_NEUTRAL_SAMPLER: Readonly<{
+	readonly repeat: 1
+	readonly presence: 0
+	readonly frequency: 0
+}> = Object.freeze({ repeat: 1, presence: 0, frequency: 0 })
 
 /** Matches valid ASCII identifier names admitted for reason-plan step ids and numeric/logic input keys. */
 export const CORTEX_REASON_IDENT_PATTERN: RegExp = /^[A-Za-z_][A-Za-z0-9_]*$/u
