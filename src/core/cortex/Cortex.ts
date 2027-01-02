@@ -90,6 +90,7 @@ import {
 	prepareClaimCommit,
 	renderReasonAccount,
 	scanReadbackText,
+	scanReplyArtifacts,
 	scanThoughtChannel,
 	settleClaimRevision,
 } from '../helpers.js'
@@ -2008,13 +2009,14 @@ export class Cortex implements CortexInterface {
 			adapter: unadapted ? emptyAdapter : undefined,
 			sampler: CORTEX_NEUTRAL_SAMPLER,
 		})
+		const narratePrompt = `State only the facts in this verified account verbatim without inventing numbers:\n${rendered.account}`
 		const narrated = await this.#provider.generate(
 			[
 				...parts.messages,
 				{
 					id: `${this.#id}:narrate`,
 					role: 'user',
-					content: `State only the facts in this verified account verbatim without inventing numbers:\n${rendered.account}`,
+					content: narratePrompt,
 				},
 			],
 			parts.signal,
@@ -2041,10 +2043,11 @@ export class Cortex implements CortexInterface {
 			narrated.content,
 			expected,
 		)
+		const artifacts = scanReplyArtifacts(narrated.content, narratePrompt)
 		this.#emitter.emit('narrate', account, readback)
 		// Fallback to deterministic account without failing strict mode.
 		return {
-			content: readback.passed ? narrated.content : rendered.account,
+			content: readback.passed && artifacts.length === 0 ? narrated.content : rendered.account,
 			narration: account,
 			readback,
 			usage: narrated.usage,

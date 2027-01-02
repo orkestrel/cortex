@@ -11,12 +11,7 @@ import {
 	parseFormattedNumber,
 } from '@orkestrel/intake'
 import type { PatternMatcherInterface } from '@orkestrel/intake'
-import {
-	parseQuantityUnit,
-	renderAccount,
-	renderProse,
-	scanAccountNarration,
-} from '@orkestrel/interpret'
+import { parseQuantityUnit, renderAccount, renderProse } from '@orkestrel/interpret'
 import type {
 	Account,
 	AccountDefinition,
@@ -107,7 +102,8 @@ import {
 	CORTEX_REASON_BINARY_OPS,
 	CORTEX_REASON_UNARY_OPS,
 	CORTEX_RECALL_LIMIT,
-	CORTEX_REFUSAL_PATTERN,
+	CORTEX_ECHO_PATTERN,
+	CORTEX_OPENER_PATTERN,
 	CORTEX_ROLE_ECHO_PATTERNS,
 	CORTEX_SCALE_SUFFIX_PATTERN,
 	CORTEX_SPECIAL_TOKEN_PATTERN,
@@ -117,6 +113,7 @@ import {
 	CORTEX_TABULAR_PERIOD_PATTERNS,
 	CORTEX_TABULAR_RATIO_PATTERN,
 	CORTEX_TABULAR_TEMPORAL_PATTERN,
+	CORTEX_THINK_INLINE_PATTERN,
 	CORTEX_THINK_TAG_PATTERN,
 	CORTEX_TURN_SCHEMA,
 	CORTEX_TURN_WHYS,
@@ -154,6 +151,7 @@ import type {
 	CortexReasonPayload,
 	CortexReasonResult,
 	CortexReasonStep,
+	CortexReplyArtifact,
 	CortexRevisionResult,
 	CortexTableGrid,
 	CortexTabularCell,
@@ -297,9 +295,12 @@ export function canonicalizeClaimAttribute(
 	return { payload: { ...payload, claims }, canonicalized }
 }
 
-/** Normalizes a numeric token or string into its canonical decimal spelling. */
+/** Normalizes a numeric token or string into its canonical decimal spelling, folding Unicode minus and stripping currency symbols while preserving sign and scientific notation. */
 export function normalizeNumberToken(raw: string): string {
-	const cleaned = raw.replaceAll(',', '').trim()
+	const cleaned = FORMATTED_NUMBER_CURRENCY_SYMBOLS.reduce(
+		(text, symbol) => text.replaceAll(symbol, ''),
+		raw.replaceAll(',', '').replaceAll('\u2212', '-'),
+	).trim()
 	if (!CORTEX_NUMERIC_PATTERN.test(cleaned)) return cleaned
 	const parsed = Number(cleaned)
 	return Number.isFinite(parsed) ? String(parsed) : cleaned
@@ -2281,16 +2282,14 @@ export function scanReadbackText(
 ): CortexReadbackReport {
 	const errors: string[] = []
 	const verified = narrator.verify(text, definition, result, { subject, strict: true })
-	const scanned = scanAccountNarration(text, definition, result, { subject, strict: true })
 	if (!verified.passed) errors.push('narrator verification failed')
-	if (!scanned.passed) errors.push('account narration scan failed')
 	// Extract every numeric token (including list ordinals; exemptOrdinals = false on read-back).
 	const numbers = extractNumberMatches(text).map((entry) => entry.norm)
 	const absent: string[] = []
 	const ungrounded: string[] = []
 	if (!result.success) {
 		const leakedAnswer = CORTEX_ANSWER_PATTERN.test(text)
-		const lacksRefusal = !CORTEX_REFUSAL_PATTERN.test(text)
+		const lacksRefusal = verified.polarity !== 'matched'
 		if (leakedAnswer) errors.push('refusal reply emitted a numeric answer')
 		if (lacksRefusal) errors.push('refusal reply omitted refusal statement')
 		return {
@@ -2313,9 +2312,11 @@ export function scanReadbackText(
 			order.cursor = matchIndex + 1
 		}
 	}
-	const grounded = collectGroundedNumbers(subject, result, [])
+	const grounded = collectGroundedNumbers(subject, result, expected)
+	const seenUngrounded = new Set<string>()
 	for (const norm of numbers) {
-		if (!grounded.has(norm)) {
+		if (!grounded.has(norm) && !seenUngrounded.has(norm)) {
+			seenUngrounded.add(norm)
 			ungrounded.push(norm)
 			errors.push(`ungrounded number ${norm} appeared in reply`)
 		}
@@ -2328,6 +2329,28 @@ export function scanReadbackText(
 		violation: false,
 		errors,
 	}
+}
+
+/** Scans model-authored reply text for leaked think tags, prompt echoes, conversational openers, or repetition loops. */
+export function scanReplyArtifacts(text: string, prompt: string): readonly CortexReplyArtifact[] {
+	const artifacts: CortexReplyArtifact[] = []
+	if (text.search(CORTEX_THINK_TAG_PATTERN) >= 0 || CORTEX_THINK_INLINE_PATTERN.test(text)) {
+		artifacts.push('think')
+	}
+	const trimmedPrompt = prompt.trim()
+	if (
+		CORTEX_ECHO_PATTERN.test(text) ||
+		(trimmedPrompt.length >= 40 && text.toLowerCase().includes(trimmedPrompt.toLowerCase()))
+	) {
+		artifacts.push('echo')
+	}
+	if (CORTEX_OPENER_PATTERN.test(text)) {
+		artifacts.push('opener')
+	}
+	if (hasRepeatedPhrase(text)) {
+		artifacts.push('loop')
+	}
+	return artifacts
 }
 
 /** Renders deterministic fallback text from a reason definition and result through `@orkestrel/interpret`. */

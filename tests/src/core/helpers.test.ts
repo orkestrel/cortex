@@ -3,13 +3,16 @@ import { createNarrator, QUANTITY_UNITS, renderAccount, renderProse } from '@ork
 import { createMemory } from '@orkestrel/memory'
 import { createProgramManager } from '@orkestrel/program'
 import {
+	createAtom,
 	createDeductiveReasoner,
 	createFactorGroup,
+	createFieldFactor,
 	createLogicalDefinition,
 	createLogicalReasoner,
 	createQuantitativeDefinition,
 	createQuantitativeReasoner,
 	createReason,
+	createRule,
 	createStaticFactor,
 	createSymbolicReasoner,
 } from '@orkestrel/reason'
@@ -25,8 +28,10 @@ import {
 	computePrefixDigest,
 	convertPressureValue,
 	CORTEX_DIRECT_SAMPLER,
+	CORTEX_EXTENDED_UNIT_DIMENSIONS,
 	CORTEX_MODULE_SCHEMA,
 	CORTEX_NEUTRAL_SAMPLER,
+	CORTEX_NUMBER_PATTERN,
 	CORTEX_PRESSURE_UNITS,
 	CORTEX_REASON_BRANCH_LIST,
 	CORTEX_REASON_BRANCH_SCHEMAS,
@@ -62,6 +67,7 @@ import {
 	resolvePhysicalDimension,
 	scanOperandCensus,
 	scanReadbackText,
+	scanReplyArtifacts,
 	scanThoughtChannel,
 	settleClaimRevision,
 	sortRecollectionEntries,
@@ -1773,5 +1779,112 @@ describe('core helpers', () => {
 				expect(report.violation).toBe(false)
 			}
 		}
+	})
+
+	it('grounds expected account numbers across plain/concise/clause registers, accepts quantitative refusals, and preserves 6 report keys', () => {
+		const logicalDef = createLogicalDefinition('lt-gate', 'Gate', [
+			createRule('r1', [createAtom('age', 'from', 18)], createAtom('pass', 'equals', true)),
+		])
+		const logicalRes = createLogicalReasoner().reason({ age: 20 }, logicalDef)
+		const weightedDef = createQuantitativeDefinition('qw-score', 'Score', [
+			createFactorGroup('d', 'sum', [
+				createStaticFactor('a', 10, { weight: 2 }),
+				createStaticFactor('b', 6, { weight: 0.5 }),
+			]),
+		])
+		const weightedRes = createQuantitativeReasoner().reason({}, weightedDef)
+		const registerNames: ReadonlyArray<'plain' | 'concise' | 'clause'> = [
+			'plain',
+			'concise',
+			'clause',
+		]
+		for (const register of registerNames) {
+			const regNarrator = createNarrator({ register })
+			const lAccount = regNarrator.narrate(logicalDef, logicalRes)
+			const lRendered = renderReasonAccount(regNarrator, logicalDef, logicalRes)
+			const lExpected = collectAccountNumbers(lAccount)
+			const lReport = scanReadbackText(
+				regNarrator,
+				logicalDef,
+				logicalRes,
+				{ age: 20 },
+				lRendered.prose,
+				lExpected,
+			)
+			expect(lReport.passed).toBe(true)
+			expect(lReport.ungrounded).toStrictEqual([])
+			expect(Object.keys(lReport)).toStrictEqual([
+				'passed',
+				'readback',
+				'absent',
+				'ungrounded',
+				'violation',
+				'errors',
+			])
+
+			const qAccount = regNarrator.narrate(weightedDef, weightedRes)
+			const qRendered = renderReasonAccount(regNarrator, weightedDef, weightedRes)
+			const qExpected = collectAccountNumbers(qAccount)
+			const qReport = scanReadbackText(
+				regNarrator,
+				weightedDef,
+				weightedRes,
+				{},
+				qRendered.prose,
+				qExpected,
+			)
+			expect(qReport.passed).toBe(true)
+			expect(qReport.ungrounded).toStrictEqual([])
+		}
+
+		// Quantitative refusal passes through verified.polarity === 'matched' with violation: false.
+		const refNarrator = createNarrator()
+		const missDef = createQuantitativeDefinition('qm-miss', 'Miss', [
+			createFactorGroup('d', 'sum', [createFieldFactor('m', 'missing')]),
+		])
+		const missRes = createQuantitativeReasoner().reason({}, missDef)
+		const missRendered = renderReasonAccount(refNarrator, missDef, missRes)
+		const missReport = scanReadbackText(refNarrator, missDef, missRes, {}, missRendered.prose, [])
+		expect(missReport.passed).toBe(true)
+		expect(missReport.violation).toBe(false)
+	})
+
+	it('preserves signs, currency prefixes, scientific notation, pruned unit parity, and reply artifact detection', () => {
+		expect('1.5e6'.match(CORTEX_NUMBER_PATTERN)).toStrictEqual(['1.5e6'])
+		expect('-$1,200.50'.match(CORTEX_NUMBER_PATTERN)).toStrictEqual(['-$1,200.50'])
+		expect('\u221242'.match(CORTEX_NUMBER_PATTERN)).toStrictEqual(['\u221242'])
+		expect(normalizeNumberToken('1.5e6')).toBe('1.5e6')
+		expect(normalizeNumberToken('-$1,200.50')).toBe('-1200.5')
+		expect(normalizeNumberToken('\u221242')).toBe('-42')
+
+		for (const pruned of ['kpa', 'psi', 'kv', 'kw', 'hz', 'khz', 'rpm']) {
+			expect(Object.hasOwn(CORTEX_EXTENDED_UNIT_DIMENSIONS, pruned)).toBe(false)
+		}
+		expect(resolvePhysicalDimension('kPa')).toBe('pressure')
+		expect(resolvePhysicalDimension('psi')).toBe('pressure')
+		expect(resolvePhysicalDimension('kV')).toBe('voltage')
+		expect(resolvePhysicalDimension('kW')).toBe('power')
+		expect(resolvePhysicalDimension('Hz')).toBe('frequency')
+		expect(resolvePhysicalDimension('kHz')).toBe('frequency')
+		expect(resolvePhysicalDimension('rpm')).toBe('frequency')
+
+		expect(scanReplyArtifacts('Total is 15.', 'Compute total.')).toStrictEqual([])
+		expect(scanReplyArtifacts('<think>scratch</think> Total is 15.', 'Short.')).toContain('think')
+		expect(scanReplyArtifacts('Note </think> Total is 15.', 'Short.')).toContain('think')
+		expect(
+			scanReplyArtifacts(
+				'State only the facts in this verified account verbatim: Total is 15.',
+				'Short.',
+			),
+		).toContain('echo')
+		expect(
+			scanReplyArtifacts(
+				'Here is the full copied prompt text that exceeds forty characters cleanly.',
+				'Here is the full copied prompt text that exceeds forty characters cleanly.',
+			),
+		).toStrictEqual(['echo', 'opener'])
+		expect(scanReplyArtifacts('Sure, Total is 15.', 'Short.')).toContain('opener')
+		const phrase = 'the total computed risk score remains strictly within the allowed safety margin'
+		expect(scanReplyArtifacts(`${phrase} ${phrase} ${phrase}`, 'Short.')).toContain('loop')
 	})
 })

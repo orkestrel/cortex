@@ -1769,4 +1769,56 @@ describe('Cortex', () => {
 			await memory.destroy()
 		}
 	})
+
+	it('falls back to deterministic account when model narration hits a reply artifact', async () => {
+		const memory = createMemory()
+		const reasonPlan = JSON.stringify({
+			intake: 1,
+			contract: 'orkestrel.reason-plan/v1',
+			value: {
+				kind: 'math',
+				in: { a: '10' },
+				skip: [],
+				miss: [],
+				steps: [['s', 'abs', 'a']],
+				out: 's',
+			},
+		})
+		const seenRoles: string[] = []
+		const planOpts: unknown[] = []
+		const artifactCortex = createCortex({
+			provider: buildSequenceOptionsProvider(
+				[reasonPlan, 'Sure, Result is 10.'],
+				planOpts,
+				seenRoles,
+				'plan',
+			),
+			memory,
+			narrate: 'model',
+		})
+		try {
+			const conv = createConversation({ id: 'cx-narrate-artifact-fallback' })
+			const req = conv.add({ role: 'user', content: 'Absolute value of 10.' })
+			const res = await artifactCortex.generate(
+				{ conversation: conv, request: req, system: 'Plan.' },
+				{ contract: 'reason' },
+			)
+			expect(res.passes.some((pass) => pass.role === 'narrate')).toBe(true)
+			expect(res.content).not.toContain('Sure,')
+			expect(res.content).toContain('10')
+			expect(res.readback).toBeDefined()
+			if (res.readback === undefined) throw new Error('Expected readback report')
+			expect(Object.keys(res.readback)).toStrictEqual([
+				'passed',
+				'readback',
+				'absent',
+				'ungrounded',
+				'violation',
+				'errors',
+			])
+		} finally {
+			await artifactCortex.destroy()
+			await memory.destroy()
+		}
+	})
 })

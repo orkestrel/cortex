@@ -545,6 +545,9 @@ export interface CortexModuleTypeReport {
 	readonly errors: readonly string[]
 }
 
+/** Names one model-authored reply artifact class detected by {@link scanReplyArtifacts}. */
+export type CortexReplyArtifact = 'think' | 'echo' | 'opener' | 'loop'
+
 /** Reports deterministic read-back narration checks through `@orkestrel/interpret`. */
 export interface CortexReadbackReport {
 	readonly passed: boolean

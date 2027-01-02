@@ -1841,28 +1841,21 @@ export const CORTEX_EXCLUDED_UNITS: ReadonlySet<string> = new Set([
 	'credits',
 ])
 
-/** Maps unambiguous physical unit spellings absent from `@orkestrel/interpret` to one dimension. */
+/** Maps unambiguous physical unit spellings not yet resolved by `@orkestrel/interpret` to one dimension. */
 export const CORTEX_EXTENDED_UNIT_DIMENSIONS: Readonly<Record<string, string>> = Object.freeze({
 	pa: 'pressure',
-	kpa: 'pressure',
 	bar: 'pressure',
-	psi: 'pressure',
 	mv: 'voltage',
 	v: 'voltage',
-	kv: 'voltage',
 	a: 'current',
 	w: 'power',
-	kw: 'power',
 	mw: 'power',
-	hz: 'frequency',
-	khz: 'frequency',
 	kts: 'speed',
 	mph: 'speed',
 	acres: 'area',
 	ha: 'area',
 	'gal/min': 'flow',
 	'l/min': 'flow',
-	rpm: 'rotation',
 })
 
 /** Holds the SI pressure dimension vector (`Pa = kg * m^-1 * s^-2`). */
@@ -2104,9 +2097,9 @@ export const CORTEX_TURN_WHYS: readonly string[] = Object.freeze([
 /** Lists comparison operators admitted by {@link CortexLimitSpec}. */
 export const CORTEX_LIMIT_OPS: readonly string[] = Object.freeze(['to', 'from', 'above', 'below'])
 
-/** Matches numeric tokens consistently across prompts, spans, and thought channels. */
+/** Matches numeric tokens consistently across prompts, spans, and thought channels, preserving sign, currency-prefixed signs, and scientific notation. */
 export const CORTEX_NUMBER_PATTERN: RegExp =
-	/(?<![A-Za-z0-9_.])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_])/gu
+	/(?<![A-Za-z0-9_.])(?:[-−][$€£¥]?|[$€£¥][-−]?)?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?(?![A-Za-z0-9_])/gu
 
 /** Matches inline arithmetic expressions banned from model thought channels. */
 export const CORTEX_INLINE_MATH_PATTERN: RegExp =
@@ -2137,6 +2130,17 @@ export const CORTEX_REFUSAL_PATTERN: RegExp =
 
 /** Matches leading `<think>` or `</think>` tags stripped before thought-channel inspection. */
 export const CORTEX_THINK_TAG_PATTERN: RegExp = /^<\/?think>\s*/gmu
+
+/** Matches inline `<think>` or `</think>` tags inside model-authored replies. */
+export const CORTEX_THINK_INLINE_PATTERN: RegExp = /<\s*\/?\s*think\b/iu
+
+/** Matches prompt-echo markers leaked into model-authored read-back replies. */
+export const CORTEX_ECHO_PATTERN: RegExp =
+	/\*\*Original text:\*\*|Allowed edit tags:|State only the facts in this verified account/iu
+
+/** Matches conversational assistant openers disallowed in read-back replies. */
+export const CORTEX_OPENER_PATTERN: RegExp =
+	/^\s*(?:sure,|certainly,|of course,|here is\b|here are\b|below is\b|i['’]d be happy\b|as requested\b|let me\b|absolutely,|glad to help\b)/iu
 
 /** Matches identifier tokens ending in digits so indexed names are skipped during numeric checks. */
 export const CORTEX_IDENT_NUMBER_PATTERN: RegExp = /\b[A-Za-z][A-Za-z0-9_]*\d+\b/gu
