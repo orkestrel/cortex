@@ -1149,9 +1149,14 @@ These invariants hold across the core database source tree ↔ this guide:
    aggregate it plans stays residual.
 
 4. **Total query helpers; the equality family is structural, not ranked.**
-   `compareValues`, `matchesCondition`, and `matchesQuery` never throw — a
-   type mismatch is a non-match there, which invariant 15 keeps from any read of a table,
-   and the comparator is a total order (it
+   On type mismatches, `compareValues`, `matchesCondition`, and `matchesQuery`
+   never throw (only a `like` or `glob` pattern longer than
+   `MAX_PATTERN_LENGTH` on a string field throws `VALIDATION`): a pattern
+   operator matches no non-string, and a range operator orders an absent,
+   `null`, or unlike-typed value through `compareValues` (which invariant 15
+   keeps from reads with `null` or `undefined` operands on typed top-level
+   columns `text`, `integer`, `real`, and `boolean`, not on `json`, `blob`, or
+   nested paths). The comparator is a total order (it
    never returns `NaN`), mirroring the contracts guards' totality (see
    `.claude/rules/patterns.md` § Validation and contracts). The range
    operators (`above` / `below` / `from` / `to` /
@@ -1402,10 +1407,11 @@ These invariants hold across the core database source tree ↔ this guide:
     and `offset` are nonnegative integers, and every object refuses an undeclared key. A pass
     over the table's columns holds the schema facts: the leading column of a condition, an
     ordering term, and the aggregate column is declared; a nested path descends only a
-    `json` column; an operand matches its column's storage class (a string for `text`, a
-    number for `integer` and `real`, a boolean for `boolean`, any value on `json`); `null`
-    stands only on a nullable column and `undefined` only on an optional one, each for
-    `equals`, `not`, `any`, and `none`, never under a range operator; `like`, `glob`,
+    `json` column; on a top-level `text`, `integer`, `real`, or `boolean` column, an operand
+    matches its storage class (a string for `text`, a number for `integer` and `real`, a
+    boolean for `boolean`), and `null` stands only on a nullable column and `undefined` only
+    on an optional one, each for `equals`, `not`, `any`, and `none`, never under a range
+    operator (`json`, `blob`, and nested paths admit any well-formed value); `like`, `glob`,
     `starts`, and `ends` read a `text` or `json` column; the aggregate operation is one of
     `AGGREGATE_OPERATIONS`; and every string operand is well-formed UTF-16, on a `json`
     column and under a nested path too. The pass reads no refinement: integer-ness, bounds,
